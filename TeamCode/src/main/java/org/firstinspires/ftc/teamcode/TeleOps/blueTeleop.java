@@ -72,8 +72,10 @@ public class blueTeleop extends OpMode {
     private static final double MAX_SHOOT_BOOST = 0.15;
     private boolean prevShootBumper = false;
     private long feedStartNs = 0;
+    private long transferResumeNs = 0;
     private long bumperActiveUntilNs = 0;
     private static final long MIN_BUMPER_NS = 1_000_000_000L;
+    private boolean prevEffectiveBumper = false;
 
 
     /**configs
@@ -122,6 +124,29 @@ public class blueTeleop extends OpMode {
     private int allianceChoice = 0; // 0 = Auto, 1 = Blue, 2 = Red
     private boolean isBlue = true;
 
+    /**
+     * Power Limiter
+     */
+    // Drive power reduction
+    private boolean driveLimited = false;
+    private static final double POWER_LIMIT_W = 160.0;
+    private static final double POWER_RELEASE_W = 140.0;
+    private static final double REDUCED_DRIVE_SCALE = 0.6;
+
+    // Joystick slew limiter: command change per second
+    private static final double DRIVE_SLEW_RATE = 2.5;
+    private static final double TURN_SLEW_RATE = 3.0;
+
+    private double limitedForward = 0;
+    private double limitedStrafe = 0;
+    private double limitedTurn = 0;
+
+    // Loop-time monitor
+    private long previousLoopNs = 0;
+    private long loopCount = 0;
+    private double loopMs = 0;
+    private double averageLoopMs = 0;
+    private double maxLoopMs = 0;
 
     @Override
     public void init() {
@@ -256,10 +281,56 @@ public class blueTeleop extends OpMode {
 
         intake.startIntake();
         shooterEnabled = true;
+
+        //power limit
+        driveLimited = false;
+        limitedForward = limitedStrafe = limitedTurn = 0;
+
+        previousLoopNs = 0;
+        loopCount = 0;
+        loopMs = averageLoopMs = maxLoopMs = 0;
     }
 
     @Override
     public void loop() {
+        /**
+         * Power limiting
+         */
+
+        // Loop-time measurement
+        long loopStartNs = System.nanoTime();
+
+        double dt = previousLoopNs == 0
+                ? 0.0
+                : (loopStartNs - previousLoopNs) / 1e9;
+
+        if (previousLoopNs != 0) {
+            loopMs = dt * 1000.0;
+            loopCount++;
+            averageLoopMs += (loopMs - averageLoopMs) / loopCount;
+            maxLoopMs = Math.max(maxLoopMs, loopMs);
+        }
+
+        previousLoopNs = loopStartNs;
+
+// Avoid a large command jump after a slow loop.
+        double slewDt = Math.min(dt, 0.05);
+
+// Reuse the existing power monitor.
+        powerMonitor.update();
+        double expansionWatts = powerMonitor.getExpansionWatts();
+
+        if (Double.isFinite(expansionWatts)) {
+            if (expansionWatts > POWER_LIMIT_W) {
+                driveLimited = true;
+            } else if (expansionWatts < POWER_RELEASE_W) {
+                driveLimited = false;
+            }
+        }
+
+        double driveScale = driveLimited ? REDUCED_DRIVE_SCALE : 1.0;
+
+
         /**
          * Drivetrain and pedro
          */
@@ -315,7 +386,21 @@ public class blueTeleop extends OpMode {
         if (aimMode == AimMode.VISION && !visionAiming) aimMode = AimMode.NONE;
 
         if (aimMode == AimMode.NONE) {
-            follower.manual(new DrivePowers(forward, strafe, turn));
+            limitedForward = slew(
+                    limitedForward, forward, DRIVE_SLEW_RATE, slewDt);
+
+            limitedStrafe = slew(
+                    limitedStrafe, strafe, DRIVE_SLEW_RATE, slewDt);
+
+            limitedTurn = slew(
+                    limitedTurn, turn, TURN_SLEW_RATE, slewDt);
+
+            follower.manual(new DrivePowers(
+                    limitedForward * driveScale,
+                    limitedStrafe * driveScale,
+                    limitedTurn * driveScale));
+        } else {
+            limitedForward = limitedStrafe = limitedTurn = 0;
         }
 
         follower.update();
@@ -377,22 +462,29 @@ public class blueTeleop extends OpMode {
 
         prevDown = down;
 
-        boolean shootBumper = gamepad1.left_bumper;
+        boolean physicalBumper = gamepad1.left_bumper;
         long now = System.nanoTime();
 
-// Begin the delay only on the initial press.
-        if (shootBumper && !prevShootBumper) {
+// Detect a new physical press
+        if (physicalBumper && !prevShootBumper) {
+            bumperActiveUntilNs = now + MIN_BUMPER_NS;
             feedStartNs = now + 300_000_000L;
             shootBoostStartNs = 0;
         }
 
-// Leave the intake on when the bumper is released.
-        if (!shootBumper && prevShootBumper) {
+// Treat bumper as held for at least 1 second
+        boolean shootBumper =
+                physicalBumper || now < bumperActiveUntilNs;
+
+// Detect the end of the effective bumper hold
+        if (!shootBumper && prevEffectiveBumper) {
             intakeOn = true;
             feedStartNs = 0;
+            transferResumeNs = now + 500_000_000L;
         }
 
-        prevShootBumper = shootBumper;
+        prevShootBumper = physicalBumper;
+        prevEffectiveBumper = shootBumper;
 
         boolean waitingToFeed = shootBumper && now < feedStartNs;
 
@@ -410,14 +502,20 @@ public class blueTeleop extends OpMode {
             if (waitingToFeed) {
                 intake.off();
             } else {
-                intake.on(1);       // slow speed
+                intake.on(1); // Slow speed
             }
+
+        } else if (now < transferResumeNs) {
+            // Keep transfer off for 0.2s after bumper ends
+            intake.off();
+
         } else if (intakeOn) {
             if (gamepad1.b) {
-                intake.on(1);      // Slow mode only with B
+                intake.on(1); // Slow mode
             } else {
-                intake.on();
+                intake.on();  // Normal speed
             }
+
         } else {
             intake.off();
         }
@@ -507,11 +605,32 @@ public class blueTeleop extends OpMode {
         telemetry.addData("Turret aligned", tracking.isAligned());
         */
 
+        telemetry.addData("Expansion power W", "%.1f", expansionWatts);
+        telemetry.addData("Drive limited", driveLimited);
+        telemetry.addData("Drive scale", "%.2f", driveScale);
+
+        telemetry.addData("Loop ms", "%.2f", loopMs);
+        telemetry.addData("Loop average ms", "%.2f", averageLoopMs);
+        telemetry.addData("Loop max ms", "%.2f", maxLoopMs);
+
         telemetry.update();
-        powerMonitor.update();
 
 
     }
+
+    private static double slew(
+            double current, double target, double rate, double dt) {
+
+        // Releasing the stick immediately zeros this axis's command.
+        if (target == 0.0) return 0.0;
+
+        double maxChange = rate * dt;
+
+        return current + Math.max(
+                -maxChange,
+                Math.min(maxChange, target - current));
+    }
+
 
     private boolean poseGoalCoordinatesSet() {
         return Double.isFinite(lowerGoalX)

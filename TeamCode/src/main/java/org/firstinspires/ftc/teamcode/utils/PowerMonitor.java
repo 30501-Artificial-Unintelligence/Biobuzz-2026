@@ -36,6 +36,7 @@ public final class PowerMonitor {
     private final long startNanos = System.nanoTime();
     private long lastSampleNanos;
     private boolean sampled;
+    private double expansionWatts = Double.NaN;
 
     /** Defaults to at most 10 samples per second. */
     public PowerMonitor(HardwareMap hardwareMap) {
@@ -107,6 +108,10 @@ public final class PowerMonitor {
             double amps = hub.getCurrent(CurrentUnit.AMPS);
             double watts = volts * amps;
             String label = hubLabels.get(i);
+            // Use the exact Expansion Hub name shown in your configuration.
+            if (label.equals("hub/" + i + "_Expansion Hub 2")) {
+                expansionWatts = watts;
+            }
             panelsTelemetry.addData(label + "/voltage_V", volts);
             panelsTelemetry.addData(label + "/current_A", amps);
             panelsTelemetry.addData(label + "/power_W", watts);
@@ -128,5 +133,8 @@ public final class PowerMonitor {
         double total = 0;
         for (String name : names) total += currents.get(name);
         return total;
+    }
+    public double getExpansionWatts() {
+        return expansionWatts;
     }
 }
