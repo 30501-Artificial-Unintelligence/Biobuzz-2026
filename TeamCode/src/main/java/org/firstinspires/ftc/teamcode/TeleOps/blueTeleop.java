@@ -4,6 +4,7 @@ package org.firstinspires.ftc.teamcode.TeleOps;
 import com.pedropathing.drivetrain.DrivePowers;
 import com.pedropathing.follower.ManualDrive;
 import com.pedropathing.math.Pose;
+import com.pedropathing.math.Velocity;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 
@@ -20,6 +21,7 @@ import org.firstinspires.ftc.teamcode.subsystems.LightSubsystem;
 import org.firstinspires.ftc.teamcode.utils.OpModeStorage;
 import org.firstinspires.ftc.teamcode.utils.TurretTracking;
 import org.firstinspires.ftc.teamcode.utils.AutoAim;
+import org.firstinspires.ftc.teamcode.utils.SOTMMath;
 import org.firstinspires.ftc.teamcode.utils.AutoAimVision;
 import org.firstinspires.ftc.teamcode.utils.PowerMonitor;
 
@@ -62,6 +64,19 @@ public class blueTeleop extends OpMode {
     private static final double RPM_STEP = 250;
     private static final double MAX_RPM = 6000;
     private static final double MIN_RPM = 0;
+
+    // RPM-only development mode: turret/heading compensation is telemetry only.
+    // Enable only after entering measured stationary shots for the fixed hood.
+    private static final boolean SOTM_RPM_ENABLED = false;
+    private static final double[] SHOT_DISTANCE_IN = {};
+    private static final double[] SHOT_RPM = {};
+    private static final double[] SHOT_FLIGHT_SECONDS = {};
+    // Measure the remaining feed-to-ball-exit delay; NaN marks unset calibration.
+    private static final double SHOT_RELEASE_DELAY_SECONDS = Double.NaN;
+    private SOTMMath.ShotTable shotTable;
+    private SOTMMath.Solution shotSolution;
+    private String sotmStatus = "Disabled";
+    private double manualRpm = DEFAULT_RPM;
 
     private boolean shooting = false;
     //Shooting Boost
@@ -168,6 +183,15 @@ public class blueTeleop extends OpMode {
         //turret = new TurretSubsystem(hardwareMap, turretConfig);
 
         shooter.setTargetRpm(DEFAULT_RPM);
+        if (SOTM_RPM_ENABLED) {
+            try {
+                shotTable = new SOTMMath.ShotTable(
+                        SHOT_DISTANCE_IN, SHOT_RPM, SHOT_FLIGHT_SECONDS);
+                sotmStatus = "Waiting for pose";
+            } catch (IllegalArgumentException error) {
+                sotmStatus = error.getMessage();
+            }
+        }
         stopper.off();
 
         powerMonitor = new PowerMonitor(hardwareMap);
@@ -433,34 +457,43 @@ public class blueTeleop extends OpMode {
         }
 
         prevX = x1;
-        //RPM adjust
-        // Increase target RPM
+        // Manual RPM remains independent of automatic RPM, avoiding cumulative
+        // compensation. D-pad changes are ignored while automatic RPM owns it.
         boolean up = gamepad1.dpad_up;
-
-        if (up && !prevUp) {
-            shooter.setTargetRpm(
-                    Math.min(
-                            MAX_RPM,
-                            shooter.getTargetRpm() + RPM_STEP
-                    )
-            );
-        }
-
-        prevUp = up;
-
-        // Decrease target RPM
         boolean down = gamepad1.dpad_down;
-
-        if (down && !prevDown) {
-            shooter.setTargetRpm(
-                    Math.max(
-                            MIN_RPM,
-                            shooter.getTargetRpm() - RPM_STEP
-                    )
-            );
+        if (!SOTM_RPM_ENABLED) {
+            if (up && !prevUp) manualRpm = Math.min(MAX_RPM, manualRpm + RPM_STEP);
+            if (down && !prevDown) manualRpm = Math.max(MIN_RPM, manualRpm - RPM_STEP);
         }
-
+        prevUp = up;
         prevDown = down;
+
+        boolean shotPermitted = true;
+        if (SOTM_RPM_ENABLED) {
+            // Do not mix pose-selected distance with a different vision-selected goal.
+            shotPermitted = false;
+            shotSolution = null;
+            if (aimMode == AimMode.VISION) {
+                sotmStatus = "RPM mode requires pose target; vision active";
+            } else if (shotTable != null) {
+                // Cached field velocity from the SAME follower update as robotPose.
+                // No extra Pinpoint/Pedro update. Acceleration is zero for v1.
+                Velocity motion = follower.velocity();
+                boolean lower = robotPose.y() < FIELD_MIDPOINT_Y;
+                shotSolution = SOTMMath.solve(
+                        robotPose.x(), robotPose.y(), robotPose.heading(),
+                        motion.vx, motion.vy, 0.0, 0.0,
+                        lower ? lowerGoalX : upperGoalX,
+                        lower ? lowerGoalY : upperGoalY,
+                        SHOT_RELEASE_DELAY_SECONDS, shotTable,
+                        Math.min(MAX_RPM, ShooterSubsystemFF.MAX_RPM));
+                sotmStatus = shotSolution.status;
+                shotPermitted = shotSolution.valid;
+            }
+            shooter.setTargetRpm(shotPermitted ? shotSolution.targetRpm : 0.0);
+        } else {
+            shooter.setTargetRpm(manualRpm);
+        }
 
         boolean physicalBumper = gamepad1.left_bumper;
         long now = System.nanoTime();
@@ -489,14 +522,16 @@ public class blueTeleop extends OpMode {
         boolean waitingToFeed = shootBumper && now < feedStartNs;
 
 // Open the stopper immediately.
-        if (shootBumper || gamepad1.b) {
+        if ((shootBumper || gamepad1.b) && shotPermitted) {
             stopper.on();
         } else {
             stopper.off();
         }
 
 // Left bumper takes priority over B.
-        if (shootBumper) {
+        if (SOTM_RPM_ENABLED && !shotPermitted && (shootBumper || gamepad1.b)) {
+            intake.off();
+        } else if (shootBumper) {
             intakeOn = true;
 
             if (waitingToFeed) {
@@ -544,7 +579,7 @@ public class blueTeleop extends OpMode {
             shootBoostStartNs = 0;
         }
 
-        shooter.update(shooterEnabled, addedPower);
+        shooter.update(shooterEnabled && shotPermitted, addedPower);
 
         //light subsystem
         light.update(shooter);
@@ -572,6 +607,15 @@ public class blueTeleop extends OpMode {
                     obs.forwardM, obs.leftM, obs.upM);
         }
 
+        telemetry.addData("SOTM RPM status", sotmStatus);
+        if (shotSolution != null && shotSolution.valid) {
+            telemetry.addData("SOTM effective distance in", shotSolution.effectiveDistanceInches);
+            telemetry.addData("SOTM flight seconds", shotSolution.flightSeconds);
+            telemetry.addData("SOTM virtual goal", "%.2f / %.2f",
+                    shotSolution.virtualGoalX, shotSolution.virtualGoalY);
+            telemetry.addData("SOTM required relative aim deg (NOT applied)",
+                    Math.toDegrees(shotSolution.turretAngleRadians));
+        }
         telemetry.addData("Shooter Enabled", shooterEnabled);
         telemetry.addData("Target RPM", shooter.getTargetRpm());
         telemetry.addData("Current RPM", shooter.getVelocityRpm());
@@ -641,6 +685,7 @@ public class blueTeleop extends OpMode {
 
     @Override
     public void stop() {
+        if (shooter != null) shooter.stop();
         if (autoAim != null) autoAim.cancel();
         if (visionAim != null) visionAim.cancel();
         if (vision != null) vision.stop();
