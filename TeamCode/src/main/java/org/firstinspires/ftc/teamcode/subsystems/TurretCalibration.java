@@ -59,17 +59,16 @@ public final class TurretCalibration {
 
     /** Atomically save the forward command and both measured activation windows. */
     public boolean saveHomeSweep(double forward, double upLow, double upHigh,
-            double downLow, double downHigh, double threshold, boolean activeLow, double step) {
+            double downLow, double downHigh, boolean inverted, double step) {
         if (!(forward > 0 && forward < 1) || !validBand(upLow, upHigh)
-                || !validBand(downLow, downHigh) || !(threshold > 0 && threshold < 3.3)
+                || !validBand(downLow, downHigh)
                 || !(step > 0 && step <= 0.02)) return false;
         boolean saved = prefs.edit()
                 .putFloat(SERVO_CENTER_KEY, (float) forward)
                 .putFloat("homeForward", (float) forward)
                 .putFloat("homeUpLow", (float) upLow).putFloat("homeUpHigh", (float) upHigh)
                 .putFloat("homeDownLow", (float) downLow).putFloat("homeDownHigh", (float) downHigh)
-                .putFloat("homeThreshold", (float) threshold)
-                .putFloat("homeActiveLow", activeLow ? 1 : 0)
+                .putBoolean("reedInverted", inverted)
                 .putFloat("homeStep", (float) step)
                 .putFloat("homeServoSign", SERVO_SIGN)
                 .putFloat("homeServoTravel", (float) SERVO_TRAVEL_DEG)
@@ -84,11 +83,27 @@ public final class TurretCalibration {
 
     /** Forward, increasing low/high, decreasing low/high. Null until a valid save. */
     public double[] savedHomeSweep() {
+        // A legacy analog sweep or different gearing cannot establish this reference.
+        if (!prefs.contains("reedInverted") || prefs.getFloat("homeServoSign", 0) != SERVO_SIGN
+                || prefs.getFloat("homeServoTravel", 0) != (float) SERVO_TRAVEL_DEG
+                || prefs.getFloat("homeRatio", 0) != (float) TURRET_PER_SERVO) return null;
         double[] result = {prefs.getFloat("homeForward", -1),
                 prefs.getFloat("homeUpLow", -1), prefs.getFloat("homeUpHigh", -1),
                 prefs.getFloat("homeDownLow", -1), prefs.getFloat("homeDownHigh", -1)};
         return result[0] > 0 && result[0] < 1 && validBand(result[1], result[2])
                 && validBand(result[3], result[4]) ? result : null;
+    }
+
+    /** Preserve the switch-to-forward angle even if the servo has turned while off. */
+    public double forwardFromSweep(double midpoint, boolean inverted) {
+        double[] saved = savedHomeSweep();
+        if (saved == null || prefs.getBoolean("reedInverted", false) != inverted) return Double.NaN;
+        double oldMidpoint = (saved[1] + saved[2] + saved[3] + saved[4]) / 4.0;
+        double estimate = midpoint + (saved[0] - oldMidpoint);
+        // Equivalent turret directions differ by a full turret revolution, not
+        // a full servo revolution. Return an out-of-range value if none fits.
+        double period = 2 * Math.PI / TURRET_TRAVEL_RAD;
+        return estimate + period * Math.rint((0.5 - estimate) / period);
     }
 
     private static boolean validBand(double low, double high) {

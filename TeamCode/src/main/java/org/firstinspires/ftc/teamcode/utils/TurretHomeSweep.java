@@ -36,7 +36,7 @@ public final class TurretHomeSweep {
         if (!running()) return;
         double elapsed = now - commandTime;
         if (elapsed > waitSeconds + 1.0 && !stable) {
-            fail("Switch is unstable. Check voltage and threshold.");
+            fail("Switch is unstable. Check reed switch wiring.");
             return;
         }
         if (elapsed < waitSeconds || !stable) return;
@@ -48,7 +48,7 @@ public final class TurretHomeSweep {
             sampled = true;
         } else if (active && !previousActive) {
             if (phase != 0) {
-                fail("Multiple active ranges. Check noise, threshold and sensor.");
+                fail("Multiple active ranges. Check the magnet and sensor.");
                 return;
             }
             entry = (previousPosition + command) / 2.0;
@@ -76,7 +76,7 @@ public final class TurretHomeSweep {
                 move(1, now, settle);
             } else {
                 state = State.COMPLETE;
-                message = "Sweep complete. X goes near home. Adjust forward, then Y saves.";
+                message = "Sweep complete. X recalls forward or home. Adjust forward, then Y saves.";
             }
             return;
         }

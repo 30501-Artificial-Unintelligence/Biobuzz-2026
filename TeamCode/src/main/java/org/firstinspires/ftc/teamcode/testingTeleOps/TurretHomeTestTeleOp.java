@@ -3,7 +3,7 @@ package org.firstinspires.ftc.teamcode.testingTeleOps;
 import com.bylazar.configurables.annotations.Configurable;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
-import com.qualcomm.robotcore.hardware.AnalogInput;
+import com.qualcomm.robotcore.hardware.TouchSensor;
 import org.firstinspires.ftc.teamcode.subsystems.TurretCalibration;
 import org.firstinspires.ftc.teamcode.subsystems.TurretSubsystem;
 import org.firstinspires.ftc.teamcode.utils.TurretHomeSweep;
@@ -12,25 +12,25 @@ import org.firstinspires.ftc.teamcode.utils.TurretHomeSweep;
 @TeleOp(name = "Turret Home Test", group = "Test")
 public class TurretHomeTestTeleOp extends OpMode {
     public static String SENSOR_NAME = "turretHome";
-    public static boolean ACTIVE_LOW = true;
-    public static double THRESHOLD_VOLTS = 1.65;
+    public static boolean INVERT_SWITCH = false;
     public static double STEP = 0.005;
     public static double SETTLE_SECONDS = 0.08;
 
-    private AnalogInput sensor;
+    private TouchSensor sensor;
     private TurretSubsystem turret;
     private TurretCalibration calibration;
     private final TurretHomeSweep sweep = new TurretHomeSweep();
     private boolean a, b, x, y, left, right;
-    private boolean lastActive, haveSample, scanLow;
-    private double stableSince, scanThreshold;
+    private boolean lastActive, haveSample, scanInverted;
+    private double stableSince;
+    private double estimatedForward = Double.NaN;
     private double commanded = Double.NaN;
     private String status = "A sweeps both directions. B cancels.";
-    private boolean usableResult;
+    private boolean usableResult, selectingForward;
 
     @Override
     public void init() {
-        sensor = hardwareMap.get(AnalogInput.class, SENSOR_NAME);
+        sensor = hardwareMap.get(TouchSensor.class, SENSOR_NAME);
         calibration = new TurretCalibration(hardwareMap);
         turret = new TurretSubsystem(hardwareMap);
         // No servo commands until A starts the sweep.
@@ -38,10 +38,9 @@ public class TurretHomeTestTeleOp extends OpMode {
 
     @Override
     public void init_loop() {
-        telemetry.addData("Home voltage (V)", sensor.getVoltage());
-        telemetry.addData("Active below threshold", ACTIVE_LOW);
-        telemetry.addData("Threshold (V)", THRESHOLD_VOLTS);
-        telemetry.addLine("Configure as Analog Input named " + SENSOR_NAME);
+        boolean pressed = sensor.isPressed();
+        telemetry.addData("Reed pressed / active", "%s / %s", pressed, pressed != INVERT_SWITCH);
+        telemetry.addLine("REV Limit Switch on even digital channel, named " + SENSOR_NAME);
         telemetry.addLine("No movement until Start, then A.");
     }
 
@@ -54,7 +53,7 @@ public class TurretHomeTestTeleOp extends OpMode {
     @Override
     public void loop() {
         double now = nowSeconds();
-        double volts = sensor.getVoltage();
+        boolean pressed = sensor.isPressed();
         boolean pressedA = gamepad1.a && !a;
         boolean pressedB = gamepad1.b && !b;
         boolean pressedX = gamepad1.x && !x;
@@ -69,47 +68,49 @@ public class TurretHomeTestTeleOp extends OpMode {
             usableResult = false;
             status = sweep.message();
         } else if (pressedA && !sweep.running()) {
-            if (Double.isFinite(volts) && volts >= 0 && Double.isFinite(THRESHOLD_VOLTS)
-                    && THRESHOLD_VOLTS > 0 && THRESHOLD_VOLTS < 3.3) {
-                scanLow = ACTIVE_LOW;
-                scanThreshold = THRESHOLD_VOLTS;
-                haveSample = false;
-                usableResult = false;
-                sweep.start(now, STEP, SETTLE_SECONDS);
-                if (sweep.running()) command(sweep.command());
-                status = sweep.message();
-            } else {
-                status = "Invalid sensor reading or threshold.";
-            }
+            scanInverted = INVERT_SWITCH;
+            haveSample = false;
+            usableResult = false;
+            selectingForward = false;
+            estimatedForward = Double.NaN;
+            sweep.start(now, STEP, SETTLE_SECONDS);
+            if (sweep.running()) command(sweep.command());
+            status = sweep.message();
         }
-        boolean polarity = sweep.running() ? scanLow : ACTIVE_LOW;
-        double threshold = sweep.running() ? scanThreshold : THRESHOLD_VOLTS;
-        boolean active = polarity ? volts < threshold : volts > threshold;
+        boolean active = pressed != (sweep.running() ? scanInverted : INVERT_SWITCH);
         if (!haveSample || active != lastActive) {
             stableSince = now;
             lastActive = active;
             haveSample = true;
         }
         if (sweep.running()) {
-            if (!Double.isFinite(volts) || volts < 0) {
-                sweep.cancel();
-                status = "Invalid voltage. Sweep cancelled.";
-            } else {
-                sweep.update(now, active, now - stableSince >= 0.03);
-                if (sweep.running()) command(sweep.command());
-                usableResult = sweep.complete();
-                status = sweep.message();
+            sweep.update(now, active, now - stableSince >= 0.03);
+            if (sweep.running()) command(sweep.command());
+            usableResult = sweep.complete();
+            status = sweep.message();
+            if (usableResult) {
+                estimatedForward = calibration.forwardFromSweep(sweep.midpoint(), scanInverted);
             }
         } else if (!pressedB && !pressedA) {
-            if (pressedX && usableResult) command(sweep.midpoint());
+            if (pressedX && usableResult) {
+                double candidate = Double.isNaN(estimatedForward) ? sweep.midpoint() : estimatedForward;
+                if (candidate > 0 && candidate < 1) {
+                    command(candidate);
+                    selectingForward = true;
+                } else {
+                    status = "Forward outside servo travel. Check indexing before recalibrating.";
+                }
+            }
             if (delta != 0 && Double.isFinite(commanded)) {
+                selectingForward = usableResult;
                 command(commanded + delta * (gamepad1.right_bumper ? 0.010 : 0.001));
             }
             if (pressedY) {
                 if (!usableResult) {
                     status = "Complete a successful sweep before saving.";
                 } else if (calibration.saveHomeSweep(commanded, sweep.upLow(), sweep.upHigh(),
-                        sweep.downLow(), sweep.downHigh(), scanThreshold, scanLow, sweep.step())) {
+                        sweep.downLow(), sweep.downHigh(), scanInverted, sweep.step())) {
+                    estimatedForward = commanded;
                     status = "Forward position and both switch ranges saved across power cycles.";
                 } else {
                     status = "Save failed. Forward must be strictly inside 0..1.";
@@ -118,17 +119,31 @@ public class TurretHomeTestTeleOp extends OpMode {
         }
         telemetry.addLine(status);
         telemetry.addData("Sweep", sweep.state());
-        telemetry.addData("Home voltage / active", "%.4f / %s", volts, active);
+        telemetry.addData("Reed pressed / active", "%s / %s", pressed, active);
         telemetry.addData("Servo command", "%.4f", commanded);
-        telemetry.addLine("A sweep | B cancel | X home midpoint | Y save forward and ranges");
+        telemetry.addLine("A sweep | B cancel | X forward or midpoint | Y save forward and ranges");
         telemetry.addLine("D-pad left/right trim. Hold RB for 0.010 steps.");
         if (usableResult) {
+            if (Double.isFinite(estimatedForward)) {
+                telemetry.addData("Estimated forward (X)", "%.4f", estimatedForward);
+                if (estimatedForward <= 0 || estimatedForward >= 1) {
+                    telemetry.addLine("Forward outside servo travel. Check indexing.");
+                }
+            } else {
+                telemetry.addLine("First reed calibration. X moves to switch midpoint.");
+            }
             telemetry.addData("Increasing low / high", "%.4f / %.4f", sweep.upLow(), sweep.upHigh());
             telemetry.addData("Decreasing low / high", "%.4f / %.4f", sweep.downLow(), sweep.downHigh());
             double degrees = Math.toDegrees(TurretCalibration.TURRET_TRAVEL_RAD) * TurretCalibration.SERVO_SIGN;
-            telemetry.addData("Increasing estimated degrees from current forward", "%.2f / %.2f",
+            double reference = selectingForward ? commanded : estimatedForward;
+            if (Double.isFinite(reference)) {
+                double gapMid = (0.5 - reference) * degrees + 180.0;
+                telemetry.addData("Estimated gap center / width (deg)", "%.1f / %.1f",
+                        Math.IEEEremainder(gapMid, 360.0), 360.0 - Math.abs(degrees));
+            }
+            telemetry.addData("Increasing degrees from current command", "%.2f / %.2f",
                     (sweep.upLow() - commanded) * degrees, (sweep.upHigh() - commanded) * degrees);
-            telemetry.addData("Decreasing estimated degrees from current forward", "%.2f / %.2f",
+            telemetry.addData("Decreasing degrees from current command", "%.2f / %.2f",
                     (sweep.downLow() - commanded) * degrees, (sweep.downHigh() - commanded) * degrees);
             telemetry.addLine("Degrees use nominal servo travel. Visually align forward before Y.");
         }
