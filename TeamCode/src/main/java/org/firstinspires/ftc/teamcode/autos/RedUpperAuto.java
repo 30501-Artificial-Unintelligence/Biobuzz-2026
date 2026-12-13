@@ -139,6 +139,7 @@ public class RedUpperAuto extends OpMode {
             // Hold shooting position until both hive and shooter are ready.
             case 1:
                 if (hiveReady && shooter.isReady()) {
+                    intake.feed();
                     stopper.on();
                     setStep(2);
                 }
@@ -148,6 +149,7 @@ public class RedUpperAuto extends OpMode {
             case 2:
                 if (stepTimer.seconds() >= GATE_TIME) {
                     stopper.off();
+                    intake.startIntake();
 
                     follower.follow(parkPath);
                     setStep(3);

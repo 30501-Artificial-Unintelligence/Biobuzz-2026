@@ -525,6 +525,8 @@ public class blueTeleop extends OpMode {
         if (shootBumper) intakeOn = true;
         if (waitingToFeed || (!shootBumper && now < transferResumeNs) || !intakeOn) {
             intake.off();
+        } else if (openStopper) {
+            intake.feed();
         } else {
             intake.on();
         }

@@ -148,6 +148,7 @@ public class BlueUpperAuto extends OpMode {
             // Hold position and wait for shooter readiness.
             case 1:
                 if (shooter.isReady()) {
+                    intake.feed();
                     stopper.on();
                     setStep(2);
                 }
@@ -157,6 +158,7 @@ public class BlueUpperAuto extends OpMode {
             case 2:
                 if (stepTimer.seconds() >= GATE_TIME) {
                     stopper.off();
+                    intake.startIntake();
 
                     follower.follow(path2);
                     setStep(3);
@@ -202,6 +204,7 @@ public class BlueUpperAuto extends OpMode {
             // Hold position and wait for shooter readiness.
             case 7:
                 if (shooter.isReady()) {
+                    intake.feed();
                     stopper.on();
                     setStep(8);
                 }
@@ -211,6 +214,7 @@ public class BlueUpperAuto extends OpMode {
             case 8:
                 if (stepTimer.seconds() >= GATE_TIME) {
                     stopper.off();
+                    intake.startIntake();
 
                     follower.follow(path6);
                     setStep(9);

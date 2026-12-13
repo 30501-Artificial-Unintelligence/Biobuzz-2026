@@ -178,6 +178,7 @@ public class ASGRedAuto extends OpMode {
             // No readiness timeout.
             case 4:
                 if (shooter.isReady()) {
+                    intake.feed();
                     stopper.on();
                     setStep(5);
                 }
@@ -187,6 +188,7 @@ public class ASGRedAuto extends OpMode {
             case 5:
                 if (stepTimer.seconds() >= GATE_TIME) {
                     stopper.off();
+                    intake.startIntake();
 
                     follower.follow(path4);
                     setStep(6);

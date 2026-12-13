@@ -12,9 +12,11 @@ public class IntakeSubsystem_Motor {
     public static final String FEED_NAME = "feedMotor";
     private static final double TICKS_PER_REV = 28.0;
 
-    // Read on each on() call so Panels edits apply during TeleOp.
-    public static double INTAKE_RPM = 6000.0;
-    public static double FEED_RPM = 4000.0;
+    // Each mode reads its own pair of Panels setpoints on every command.
+    public static double COLLECT_INTAKE_RPM = 6000.0;
+    public static double COLLECT_FEED_RPM = 1800.0;
+    public static double SHOOT_INTAKE_RPM = 4000.0;
+    public static double SHOOT_FEED_RPM = 4000.0;
 
     private final DcMotorEx intakeMotor;
     private final DcMotorEx feedMotor;
@@ -45,7 +47,11 @@ public class IntakeSubsystem_Motor {
     }
 
     public void on() {
-        setRpms(INTAKE_RPM, FEED_RPM);
+        setRpms(COLLECT_INTAKE_RPM, COLLECT_FEED_RPM);
+    }
+
+    public void feed() {
+        setRpms(SHOOT_INTAKE_RPM, SHOOT_FEED_RPM);
     }
 
     public void off() {
@@ -61,8 +67,8 @@ public class IntakeSubsystem_Motor {
     }
 
     public void reverseIntake() {
-        setRpms(-Math.abs(isOn ? intakeTargetRpm : INTAKE_RPM),
-                -Math.abs(isOn ? feedTargetRpm : FEED_RPM));
+        setRpms(-Math.abs(isOn ? intakeTargetRpm : COLLECT_INTAKE_RPM),
+                -Math.abs(isOn ? feedTargetRpm : COLLECT_FEED_RPM));
     }
 
     public double getIntakeRpm() {

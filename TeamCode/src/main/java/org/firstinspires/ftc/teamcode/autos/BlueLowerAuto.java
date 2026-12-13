@@ -145,6 +145,7 @@ public class BlueLowerAuto extends OpMode {
             // Wait for both hive readiness and shooter RPM.
             case 1:
                 if (hiveReady && shooter.isReady()) {
+                    intake.feed();
                     stopper.on();
                     setStep(2);
                 }
@@ -154,6 +155,7 @@ public class BlueLowerAuto extends OpMode {
             case 2:
                 if (stepTimer.seconds() >= GATE_TIME) {
                     stopper.off();
+                    intake.startIntake();
 
                     follower.follow(parkPath);
                     setStep(3);

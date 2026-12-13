@@ -13,6 +13,7 @@ import com.qualcomm.robotcore.hardware.ServoImplEx;
 public final class TurretSubsystem {
     public enum State {
         DISABLED,       // Read feedback, but do not send new servo commands.
+        CENTERING,      // Resolve an ambiguous encoder turn before tracking.
         TRACKING,       // Follow the selected mechanically reachable target.
         BOUNDARY_HOLD,  // Rear gap or hysteresis band. No feed.
         UNWINDING,      // Crossing through the front to reach the other side.
@@ -134,10 +135,8 @@ public final class TurretSubsystem {
                     "minAngleDeg must be negative and maxAngleDeg must be positive");
         }
 
-        // A single-turn sensor must identify the physical side unambiguously.
-        double limit = Math.PI * Math.min(1.0, TurretCalibration.TURRET_PER_ENCODER);
-        if (minAngleRadians <= -limit || maxAngleRadians >= limit) {
-            throw new IllegalArgumentException("Limits must be inside one turret and encoder turn");
+        if (minAngleRadians < Math.toRadians(-170.0) || maxAngleRadians > Math.toRadians(170.0)) {
+            throw new IllegalArgumentException("Turret travel must stay within +/-170 degrees");
         }
     }
 
@@ -188,17 +187,30 @@ public final class TurretSubsystem {
         double dt = finite(lastTime) ? nowSeconds - lastTime : 0;
         lastTime = nowSeconds;
         voltage = encoder.getVoltage();
-        double measured = TurretCalibration.angleRadians(voltage, encoderCenterVolts, encoderSign);
-        if (!finite(measured)) {
+        double principal = TurretCalibration.angleRadians(voltage, encoderCenterVolts, encoderSign);
+        if (!finite(principal)) {
             fault();
             return;
         }
+        // The shaft travels 1.5 turns. After startup or a long gap we cannot
+        // distinguish e.g. +150 deg from -77.37 deg without a reference.
+        if (dt > TurretCalibration.MAX_SAMPLE_GAP_S) hasSample = false;
+        if (!hasSample && TurretCalibration.ambiguous(principal)) {
+            aligned = false;
+            hasTarget = enabled;
+            state = enabled ? State.CENTERING : State.DISABLED;
+            if (enabled) {
+                target = 0.0;
+                commandServos(target);
+            }
+            return;
+        }
+        double measured = TurretCalibration.unwrap(principal, hasSample ? angle : Double.NaN);
         if (measured < minAngleRadians - alignmentToleranceRadians || measured > maxAngleRadians + alignmentToleranceRadians) {
             fault();
             return;
         }
-        // Ignore velocity across startup or a loop gap longer than 250 ms.
-        if (hasSample && dt > 0 && dt <= 0.25) {
+        if (hasSample && dt > 0) {
             // Do NOT wrap turret displacement: this is a bounded mechanism.
             double rawVelocity = (measured - angle) / dt;
             // A first-order low-pass filter blends the old estimate with the new one.
@@ -239,7 +251,11 @@ public final class TurretSubsystem {
         state = holding ? State.BOUNDARY_HOLD : unwinding ? State.UNWINDING : State.TRACKING;
         aligned = state == State.TRACKING && reached;
 
-        double position = positionFor(target);
+        commandServos(target);
+    }
+
+    private void commandServos(double radians) {
+        double position = positionFor(radians);
         servo.setPosition(position);
         servo2.setPosition(reverseSecondServo ? 1.0 - position : position);
     }
