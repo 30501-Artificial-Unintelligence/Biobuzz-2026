@@ -17,7 +17,9 @@ public final class TurretCalibration {
     public static final double MAX_SAMPLE_GAP_S = 0.15;
     public static final double SERVO_TRAVEL_DEG = 270.0;
     public static final double TURRET_TRAVEL_RAD = Math.toRadians(SERVO_TRAVEL_DEG * TURRET_PER_SERVO);
-    public static final double ENCODER_FULL_SCALE_VOLTS = 3.3;
+    public static final double ENCODER_MIN_VOLTS = 0.100;
+    public static final double ENCODER_MAX_VOLTS = 3.245;
+    public static final double ENCODER_SPAN_VOLTS = ENCODER_MAX_VOLTS - ENCODER_MIN_VOLTS;
 
     // Match OpModes snapshot these Panels settings at Start.
     public static int SERVO_SIGN = 1;
@@ -29,11 +31,30 @@ public final class TurretCalibration {
     // Negative selects the zero saved by Abs Encoder Test on this Control Hub.
     public static double CENTER_VOLTS_OVERRIDE = -1.0;
 
+    private static boolean servoCenterLoaded;
+    private static final String SERVO_CENTER_KEY = "servoCenterPosition";
     private static final String ZERO_KEY = "forwardVolts";
     private final SharedPreferences prefs;
 
     public TurretCalibration(HardwareMap hardwareMap) {
         prefs = hardwareMap.appContext.getSharedPreferences("turretCalibration", Context.MODE_PRIVATE);
+        loadServoCenter(hardwareMap);
+    }
+
+    public static void loadServoCenter(HardwareMap hardwareMap) {
+        if (servoCenterLoaded) return;
+        SharedPreferences saved = hardwareMap.appContext.getSharedPreferences("turretCalibration", Context.MODE_PRIVATE);
+        double center = saved.getFloat(SERVO_CENTER_KEY, (float) SERVO_CENTER);
+        if (Double.isFinite(center) && center > 0.0 && center < 1.0) SERVO_CENTER = center;
+        servoCenterLoaded = true;
+    }
+
+    public boolean saveServoCenter(double position) {
+        if (!Double.isFinite(position) || position <= 0.0 || position >= 1.0) return false;
+        if (!prefs.edit().putFloat(SERVO_CENTER_KEY, (float) position).commit()) return false;
+        SERVO_CENTER = position;
+        servoCenterLoaded = true;
+        return true;
     }
 
     public double centerVolts() {
@@ -42,7 +63,7 @@ public final class TurretCalibration {
     }
 
     public static boolean validVoltage(double volts) {
-        return volts >= 0 && volts <= ENCODER_FULL_SCALE_VOLTS;
+        return volts >= ENCODER_MIN_VOLTS - 0.02 && volts <= ENCODER_MAX_VOLTS + 0.02;
     }
 
     public void saveForward(double volts) {
@@ -56,7 +77,7 @@ public final class TurretCalibration {
         if (!validVoltage(volts) || !validVoltage(centerVolts) || Math.abs(sign) != 1) {
             return Double.NaN;
         }
-        double turns = (volts - centerVolts) / ENCODER_FULL_SCALE_VOLTS;
+        double turns = (volts - centerVolts) / ENCODER_SPAN_VOLTS;
         return (turns - Math.floor(turns + 0.5)) * sign * ENCODER_PERIOD_RAD;
     }
 

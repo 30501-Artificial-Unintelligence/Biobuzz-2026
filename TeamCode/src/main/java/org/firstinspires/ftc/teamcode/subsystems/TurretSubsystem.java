@@ -15,13 +15,16 @@ public final class TurretSubsystem {
     private final ServoImplEx servo2;
     private final boolean reverseSecondServo = TurretCalibration.REVERSE_SECOND_SERVO;
     private final int sign = TurretCalibration.SERVO_SIGN;
-    private final double center = TurretCalibration.SERVO_CENTER;
-    private final double midpoint = sign * (0.5 - center) * TRAVEL;
+    private final double center;
+    private final double midpoint;
     private State state = State.DISABLED;
     private double target = Double.NaN;
     private double position = Double.NaN;
 
     public TurretSubsystem(HardwareMap hardwareMap) {
+        TurretCalibration.loadServoCenter(hardwareMap);
+        center = TurretCalibration.SERVO_CENTER;
+        midpoint = sign * (0.5 - center) * TRAVEL;
         if (!(center > 0 && center < 1) || (sign != 1 && sign != -1)) {
             throw new IllegalArgumentException("Check SERVO_CENTER (0..1) and SERVO_SIGN (+1 or -1)");
         }

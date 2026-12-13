@@ -52,11 +52,13 @@ public class AbsEncoderTestTeleOp extends OpMode {
                     - (gamepad1.dpad_left && !previousLeft ? 1 : 0);
             if (delta != 0) turret.setTuningPosition(turret.getCommandedPosition() + delta * step);
             if (gamepad1.y && !previousY) {
-                TurretCalibration.SERVO_CENTER = turret.getCommandedPosition();
+                status = calibration.saveServoCenter(turret.getCommandedPosition())
+                        ? "Servo center saved on Hub for future power cycles."
+                        : "Center save failed. Use a position strictly between 0 and 1.";
             }
             telemetry.addData("Servo command (record this)", "%.4f", turret.getCommandedPosition());
             telemetry.addLine("D-pad left/right +/-0.001. Hold RB for 0.010.");
-            telemetry.addLine("Y copies command to SERVO_CENTER for this session.");
+            telemetry.addLine("Y saves SERVO_CENTER on the Hub across restarts.");
         } else {
             telemetry.addLine("Passive. Tap X to command both servos to SERVO_CENTER.");
         }
@@ -72,7 +74,7 @@ public class AbsEncoderTestTeleOp extends OpMode {
             maxVolts = Double.NEGATIVE_INFINITY;
         }
         previousB = gamepad1.b;
-        // Record raw samples independently of the assumed 3.3 V angle scale.
+        // Record raw samples independently of the calibrated angle scale.
         // The shaft wraps, so these extrema are not the physical turret stops.
         if (Double.isFinite(volts) && volts >= 0.0) {
             minVolts = Math.min(minVolts, volts);
@@ -112,7 +114,7 @@ public class AbsEncoderTestTeleOp extends OpMode {
         previousAngle = radians;
         telemetry.addLine(status);
         telemetry.addData("Raw encoder", "%.4f V / %.2f deg", volts,
-                volts * 360.0 / TurretCalibration.ENCODER_FULL_SCALE_VOLTS);
+                (volts - TurretCalibration.ENCODER_MIN_VOLTS) * 360.0 / TurretCalibration.ENCODER_SPAN_VOLTS);
         telemetry.addData("Forward zero (V)", center);
         telemetry.addData("Zero source", TurretCalibration.CENTER_VOLTS_OVERRIDE < 0 ? "Hub" : "Panels");
         if (ambiguous) {
