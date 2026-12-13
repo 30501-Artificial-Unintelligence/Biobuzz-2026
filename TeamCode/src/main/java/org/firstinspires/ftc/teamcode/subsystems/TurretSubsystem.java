@@ -8,9 +8,7 @@ import com.qualcomm.robotcore.hardware.ServoImplEx;
 public final class TurretSubsystem {
     public enum State { DISABLED, TRACKING, BOUNDARY_HOLD }
 
-    private static final double RADIANS_PER_POSITION = Math.toRadians(
-            TurretCalibration.SERVO_TRAVEL_DEG * TurretCalibration.TURRET_PER_SERVO);
-    private static final double LIMIT = Math.toRadians(170.0);
+    private static final double TRAVEL = TurretCalibration.TURRET_TRAVEL_RAD;
     private static final double HYSTERESIS = Math.toRadians(3.0);
 
     private final ServoImplEx servo;
@@ -18,8 +16,7 @@ public final class TurretSubsystem {
     private final boolean reverseSecondServo = TurretCalibration.REVERSE_SECOND_SERVO;
     private final int sign = TurretCalibration.SERVO_SIGN;
     private final double center = TurretCalibration.SERVO_CENTER;
-    private final double minAngle;
-    private final double maxAngle;
+    private final double midpoint = sign * (0.5 - center) * TRAVEL;
     private State state = State.DISABLED;
     private double target = Double.NaN;
     private double position = Double.NaN;
@@ -28,12 +25,6 @@ public final class TurretSubsystem {
         if (!(center > 0 && center < 1) || (sign != 1 && sign != -1)) {
             throw new IllegalArgumentException("Check SERVO_CENTER (0..1) and SERVO_SIGN (+1 or -1)");
         }
-        // A center trim reduces travel on one side. Respect both PWM endpoints.
-        double atZero = -sign * center * RADIANS_PER_POSITION;
-        double atOne = sign * (1.0 - center) * RADIANS_PER_POSITION;
-        minAngle = Math.max(-LIMIT, Math.min(atZero, atOne));
-        maxAngle = Math.min(LIMIT, Math.max(atZero, atOne));
-
         servo = hardwareMap.get(ServoImplEx.class, "turretServo");
         servo2 = hardwareMap.get(ServoImplEx.class, "turretServo2");
         PwmControl.PwmRange range = new PwmControl.PwmRange(500, 2500);
@@ -47,30 +38,30 @@ public final class TurretSubsystem {
             stop();
             return;
         }
-        double requested = Math.atan2(Math.sin(radians), Math.cos(radians));
-        // Keep the same end stop through +/-180 noise. Require re-entry by
-        // three degrees before sweeping across the front to the other side.
-        boolean opposite = Double.isFinite(target) && Math.abs(requested - target) > Math.PI;
-        boolean inGap = requested < minAngle || requested > maxAngle;
-        boolean atOppositeEdge = opposite && (requested < minAngle + HYSTERESIS
-                || requested > maxAngle - HYSTERESIS);
-        if (inGap || atOppositeEdge) {
-            double side = Double.isFinite(target) && Math.abs(target) > 1e-9 ? target : requested;
-            target = side > 0 ? maxAngle : minAngle;
+        // The slip ring imposes no cable limit. Wrap about the middle of
+        // servo travel so a center trim can put a reachable angle past 180 deg.
+        double relative = Math.atan2(Math.sin(radians - midpoint), Math.cos(radians - midpoint));
+        double previous = target - midpoint;
+        double half = TRAVEL / 2.0;
+        // Avoid switching ends repeatedly as the requested direction crosses the gap.
+        boolean opposite = Double.isFinite(previous) && Math.abs(relative - previous) > Math.PI;
+        boolean holdEdge = opposite && Math.abs(relative) > half - HYSTERESIS;
+        if (Math.abs(relative) > half + 1e-12 || holdEdge) {
+            double side = Double.isFinite(previous) && Math.abs(previous) > 1e-9 ? previous : relative;
+            target = midpoint + Math.copySign(half, side);
             state = State.BOUNDARY_HOLD;
         } else {
-            target = requested;
+            target = midpoint + relative;
             state = State.TRACKING;
         }
-        command(center + sign * target / RADIANS_PER_POSITION);
+        command(center + sign * target / TRAVEL);
     }
 
     /** Manual position steps in the tuning OpMode use the same PWM and direction settings. */
     public void setTuningPosition(double requestedPosition) {
         if (!Double.isFinite(requestedPosition)) return;
-        double angle = sign * (requestedPosition - center) * RADIANS_PER_POSITION;
-        target = Math.max(minAngle, Math.min(maxAngle, angle));
-        command(center + sign * target / RADIANS_PER_POSITION);
+        command(requestedPosition);
+        target = sign * (position - center) * TRAVEL;
     }
 
     private void command(double requestedPosition) {

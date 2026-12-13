@@ -16,6 +16,7 @@ public final class TurretCalibration {
     public static final double ENCODER_PERIOD_RAD = 2.0 * Math.PI * TURRET_PER_ENCODER;
     public static final double MAX_SAMPLE_GAP_S = 0.15;
     public static final double SERVO_TRAVEL_DEG = 270.0;
+    public static final double TURRET_TRAVEL_RAD = Math.toRadians(SERVO_TRAVEL_DEG * TURRET_PER_SERVO);
     public static final double ENCODER_FULL_SCALE_VOLTS = 3.3;
 
     // Match OpModes snapshot these Panels settings at Start.
@@ -59,15 +60,19 @@ public final class TurretCalibration {
         return (turns - Math.floor(turns + 0.5)) * sign * ENCODER_PERIOD_RAD;
     }
 
-    /** Choose the turn nearest the last sample. Never guess the turn at startup. */
+    private static double travelMidpoint() {
+        return SERVO_SIGN * (0.5 - SERVO_CENTER) * TURRET_TRAVEL_RAD;
+    }
+
+    /** At startup, check ambiguous() before accepting the first sample. */
     public static double unwrap(double principal, double previous) {
-        if (!Double.isFinite(previous)) return principal;
+        if (!Double.isFinite(previous)) previous = travelMidpoint();
         return principal + ENCODER_PERIOD_RAD * Math.rint((previous - principal) / ENCODER_PERIOD_RAD);
     }
 
     public static boolean ambiguous(double principal) {
-        // Within +/-170 deg, two positions can produce the same voltage.
-        // Include a small margin for sensor error near the end stops.
-        return Math.abs(principal) >= ENCODER_PERIOD_RAD - Math.toRadians(172.0);
+        // A second turn can fit inside servo travel. Allow two degrees of sensor error.
+        double offset = unwrap(principal, Double.NaN) - travelMidpoint();
+        return Math.abs(offset) >= ENCODER_PERIOD_RAD - TURRET_TRAVEL_RAD / 2.0 - Math.toRadians(2.0);
     }
 }
