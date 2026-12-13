@@ -14,6 +14,7 @@ import org.firstinspires.ftc.teamcode.pedro.Constants;
 import org.firstinspires.ftc.teamcode.subsystems.IntakeSubsystem_Motor;
 import org.firstinspires.ftc.teamcode.subsystems.ShooterSubsystemFF;
 import org.firstinspires.ftc.teamcode.subsystems.StopperSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.TurretSubsystem;
 import org.firstinspires.ftc.teamcode.utils.OpModeStorage;
 
 @Autonomous(name = "ASG Red", group = "Autonomous")
@@ -112,6 +113,9 @@ public class ASGRedAuto extends OpMode {
 
     @Override
     public void start() {
+        // These paths aim with the chassis. Hold the turret straight ahead.
+        new TurretSubsystem(hardwareMap).setTargetAngleRadians(0.0);
+
         // Wait ten seconds after pressing Start.
         // No path, intake, or shooter runs during this delay.
         shooterEnabled = false;

@@ -14,6 +14,7 @@ import org.firstinspires.ftc.teamcode.pedro.Constants;
 import org.firstinspires.ftc.teamcode.subsystems.IntakeSubsystem_Motor;
 import org.firstinspires.ftc.teamcode.subsystems.ShooterSubsystemFF;
 import org.firstinspires.ftc.teamcode.subsystems.StopperSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.TurretSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.VisionSubsystem;
 import org.firstinspires.ftc.teamcode.utils.OpModeStorage;
 
@@ -90,6 +91,9 @@ public class RedUpperAuto extends OpMode {
 
     @Override
     public void start() {
+        // These paths aim with the chassis. Hold the turret straight ahead.
+        new TurretSubsystem(hardwareMap).setTargetAngleRadians(0.0);
+
         stopper.off();
 
         // Intake and shooter run continuously until Stop.

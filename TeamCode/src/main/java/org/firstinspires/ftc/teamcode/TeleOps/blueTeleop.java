@@ -76,8 +76,7 @@ public class blueTeleop extends OpMode {
     private boolean prevEffectiveBumper = false;
 
 
-    private TurretCalibration turretCalibration;
-    private String turretStatus = "Run Abs Encoder Test and tap A facing forward";
+    private String turretStatus;
 
     /**
      * Aiming
@@ -146,8 +145,6 @@ public class blueTeleop extends OpMode {
 
     @Override
     public void init() {
-        turretCalibration = new TurretCalibration(hardwareMap);
-
         follower = Constants.create(hardwareMap);
 
         intake = new IntakeSubsystem_Motor(hardwareMap);
@@ -208,12 +205,7 @@ public class blueTeleop extends OpMode {
         }
 
         visionAim.setAlliance(isBlue);
-        double center = turretCalibration.centerVolts();
-        if (TurretCalibration.validVoltage(center)) {
-            telemetry.addData("Turret forward zero", "%.4f V", center);
-        } else {
-            telemetry.addData("Turret disabled", turretStatus);
-        }
+        telemetry.addData("Turret servo center", "%.4f", TurretCalibration.SERVO_CENTER);
 
         telemetry.addLine(autoLabel);
         telemetry.addLine(blueLabel);
@@ -254,18 +246,14 @@ public class blueTeleop extends OpMode {
 
         // Use the final alliance selection, including Auto, before building targets.
         visionAim.setAlliance(isBlue);
-        TurretSubsystem.Config config = new TurretSubsystem.Config();
-        config.encoderCenterVolts = turretCalibration.centerVolts();
-        if (TurretCalibration.validVoltage(config.encoderCenterVolts)) {
-            try {
-                turret = new TurretSubsystem(hardwareMap, config);
-                tracking = new TurretTracking(turret,
-                        new TurretTracking.Target(lowerGoalX, lowerGoalY),
-                        new TurretTracking.Target(upperGoalX, upperGoalY),
-                        FIELD_MIDPOINT_Y);
-            } catch (IllegalArgumentException ex) {
-                turretStatus = ex.getMessage();
-            }
+        try {
+            turret = new TurretSubsystem(hardwareMap);
+            tracking = new TurretTracking(turret,
+                    new TurretTracking.Target(lowerGoalX, lowerGoalY),
+                    new TurretTracking.Target(upperGoalX, upperGoalY),
+                    FIELD_MIDPOINT_Y);
+        } catch (IllegalArgumentException ex) {
+            turretStatus = ex.getMessage();
         }
 
         // Default pose when starting without Auto.
@@ -410,11 +398,11 @@ public class blueTeleop extends OpMode {
         follower.update();
         Pose robotPose = follower.pose();
 
-        // TurretTracking also samples the encoder. Keep a single update per loop.
+        // Send a position command using the latest Pedro pose.
         if (tracking != null) {
             tracking.update(robotPose.x(), robotPose.y(), robotPose.heading());
         }
-        boolean turretReady = tracking != null && tracking.isAligned();
+        boolean targetReachable = tracking != null && tracking.isReachable();
 
         /**
          * Intake Subsystem
@@ -483,7 +471,7 @@ public class blueTeleop extends OpMode {
         // Start the shooter boost when feeding actually begins.
         boolean boostActive = SHOOT_BOOST_ENABLED
                 && shootBumper
-                && turretReady && feedStartNs != 0 && now >= feedStartNs
+                && targetReachable && feedStartNs != 0 && now >= feedStartNs
                 && shooterEnabled
                 && shooter.getTargetRpm() > 0.0;
 
@@ -506,9 +494,8 @@ public class blueTeleop extends OpMode {
 
         shooter.update(shooterEnabled, addedPower);
 
-        // Start the delay when the stopper actually opens. A lost alignment
-        // closes it immediately and requires a fresh delay before resuming.
-        boolean canFeed = turretReady && shooterEnabled && shooter.isReady();
+        // Gate on reachable geometry and shooter speed. The turret moves open-loop.
+        boolean canFeed = targetReachable && shooterEnabled && shooter.isReady();
         boolean openStopper = canFeed && (shootBumper || gamepad1.b);
         if (openStopper) {
             stopper.on();
@@ -531,8 +518,8 @@ public class blueTeleop extends OpMode {
             intake.on();
         }
 
-        // Green indicates both alignment and flywheel readiness.
-        if (shooter.isReady() && !turretReady) light.setPurple();
+        // Purple means the flywheel is ready but the target is unreachable.
+        if (shooter.isReady() && !targetReachable) light.setPurple();
         else light.update(shooter);
 
         /**
@@ -542,13 +529,12 @@ public class blueTeleop extends OpMode {
             telemetry.addData("Turret disabled", turretStatus);
         } else {
             telemetry.addData("Turret", "%s / %s", turret.getState(), tracking.getSelectedHalf());
-            telemetry.addData("Turret requested / target / actual (deg)", "%.1f / %.1f / %.1f",
+            telemetry.addData("Turret requested / commanded (deg)", "%.1f / %.1f",
                     Math.toDegrees(tracking.getRequestedAngleRadians()),
-                    Math.toDegrees(turret.getTargetAngleRadians()),
-                    Math.toDegrees(turret.getAngleRadians()));
-            telemetry.addData("Turret encoder (V)", "%.4f", turret.getEncoderVoltage());
+                    Math.toDegrees(turret.getTargetAngleRadians()));
+            telemetry.addData("Turret servo command", "%.4f", turret.getCommandedPosition());
         }
-        telemetry.addData("Turret aligned", turretReady);
+        telemetry.addData("Turret target reachable", targetReachable);
         telemetry.addData("Intake actual / target RPM", "%.0f / %.0f",
                 intake.getIntakeRpm(), intake.getIntakeTargetRpm());
         telemetry.addData("Feed actual / target RPM", "%.0f / %.0f",

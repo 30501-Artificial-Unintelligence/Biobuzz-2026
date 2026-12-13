@@ -6,7 +6,7 @@ import android.content.SharedPreferences;
 import com.bylazar.configurables.annotations.Configurable;
 import com.qualcomm.robotcore.hardware.HardwareMap;
 
-/** Shared by the passive encoder test and match TeleOp. Positive angles are CCW. */
+/** Match code uses only the servo settings. The encoder helpers are for Abs Encoder Test. */
 @Configurable
 public final class TurretCalibration {
     public static final String ENCODER_NAME = "turretEncoder";
@@ -18,12 +18,13 @@ public final class TurretCalibration {
     public static final double SERVO_TRAVEL_DEG = 270.0;
     public static final double ENCODER_FULL_SCALE_VOLTS = 3.3;
 
-    // Panels settings. Match TeleOp snapshots them at Start.
-    // One external mesh reverses the shaft. Flip if voltage rises for CCW turret motion.
-    public static int ENCODER_SIGN = -1;
+    // Match OpModes snapshot these Panels settings at Start.
     public static int SERVO_SIGN = 1;
     public static boolean REVERSE_SECOND_SERVO = false;
     public static double SERVO_CENTER = 0.5;
+
+    // Encoder settings only affect the tuning OpMode.
+    public static int ENCODER_SIGN = -1;
     // Negative selects the zero saved by Abs Encoder Test on this Control Hub.
     public static double CENTER_VOLTS_OVERRIDE = -1.0;
 

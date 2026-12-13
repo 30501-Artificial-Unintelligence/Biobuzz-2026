@@ -11,7 +11,6 @@ import org.firstinspires.ftc.teamcode.subsystems.TurretSubsystem;
  * and positive rotation is counterclockwise. All targets and the starting pose
  * must use the same field coordinate system.
  *
- * Place beside Turret.java in TeamCode's subsystems package.
  * Construct once after constructing/calibrating Turret:
  *
  *   tracking = new TurretTracking(turret,
@@ -30,7 +29,7 @@ import org.firstinspires.ftc.teamcode.subsystems.TurretSubsystem;
  *   Pose pose = follower.pose();  // com.pedropathing.math.Pose
  *   tracking.update(pose.x(), pose.y(), pose.heading());
  *
- * tracking.update() calls turret.update(), so DO NOT call turret.update() again.
+ * tracking.update() sends the servo command directly.
  * It never updates Pedro or Pinpoint. TeleOp owns the single follower update.
  * Call tracking.stop() from TeleOp stop(). Do not call tracking.update() during
  * init unless you intentionally want the turret to move before Start.
@@ -84,7 +83,6 @@ public final class TurretTracking {
                 || !finite(robotHeadingRadians)) {
             // Do not keep reporting readiness for an old aim after invalid input.
             stop();
-            turret.update(); // Still sample the encoder, without a new command.
             return;
         }
 
@@ -107,7 +105,6 @@ public final class TurretTracking {
             hasValidAim = false;
             requestedAngleRadians = Double.NaN;
             turret.stop();
-            turret.update();
             return;
         }
 
@@ -120,15 +117,12 @@ public final class TurretTracking {
                 fieldAimRadians - wrapRadians(robotHeadingRadians));
         hasValidAim = true;
 
-        // Turret owns mechanical limits, branch selection/unwinding and feedback.
-        // It must process the new request BEFORE anyone checks alignment.
         turret.setTargetAngleRadians(requestedAngleRadians);
-        turret.update();
     }
 
-    /** Alignment only; this does not check shooter speed, hood or shot feasibility. */
-    public boolean isAligned() {
-        return hasValidAim && turret.readyToLaunch();
+    /** Reachability only. No physical alignment feedback is available. */
+    public boolean isReachable() {
+        return hasValidAim && turret.getState() == TurretSubsystem.State.TRACKING;
     }
 
     public boolean hasValidAim() { return hasValidAim; }

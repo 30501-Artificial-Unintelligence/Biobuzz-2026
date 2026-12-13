@@ -5,37 +5,67 @@ import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.AnalogInput;
 
 import org.firstinspires.ftc.teamcode.subsystems.TurretCalibration;
+import org.firstinspires.ftc.teamcode.subsystems.TurretSubsystem;
 
 @TeleOp(name = "Abs Encoder Test", group = "Test")
 public class AbsEncoderTestTeleOp extends OpMode {
     private AnalogInput encoder;
     private TurretCalibration calibration;
-    private boolean previousA;
+    private TurretSubsystem turret;
+    private boolean previousA, previousX, previousY, previousLeft, previousRight;
     private double previousAngle = Double.NaN;
     private double previousCenter = Double.NaN;
     private int previousSign;
     private long previousNs;
-    private String status = "Point turret forward, then tap A to save zero.";
+    private String status = "A saves the encoder zero for this test only.";
 
     @Override
     public void init() {
         encoder = hardwareMap.get(AnalogInput.class, TurretCalibration.ENCODER_NAME);
         calibration = new TurretCalibration(hardwareMap);
-        telemetry.addLine("Encoder only. No servo commands.");
+        telemetry.addLine("Passive until X. X commands both servos to SERVO_CENTER.");
     }
 
     @Override
     public void start() {
         previousA = gamepad1.a;
+        previousX = gamepad1.x;
+        previousY = gamepad1.y;
+        previousLeft = gamepad1.dpad_left;
+        previousRight = gamepad1.dpad_right;
     }
 
     @Override
     public void loop() {
+        if (gamepad1.x && !previousX) {
+            if (turret == null) turret = new TurretSubsystem(hardwareMap);
+            turret.setTuningPosition(TurretCalibration.SERVO_CENTER);
+        }
+        if (turret != null) {
+            double step = gamepad1.right_bumper ? 0.010 : 0.001;
+            int delta = (gamepad1.dpad_right && !previousRight ? 1 : 0)
+                    - (gamepad1.dpad_left && !previousLeft ? 1 : 0);
+            if (delta != 0) turret.setTuningPosition(turret.getCommandedPosition() + delta * step);
+            if (gamepad1.y && !previousY) {
+                TurretCalibration.SERVO_CENTER = turret.getCommandedPosition();
+            }
+            telemetry.addData("Servo command (record this)", "%.4f", turret.getCommandedPosition());
+            telemetry.addLine("D-pad left/right +/-0.001. Hold RB for 0.010.");
+            telemetry.addLine("Y copies command to SERVO_CENTER for this session.");
+        } else {
+            telemetry.addLine("Passive. Tap X to command both servos to SERVO_CENTER.");
+        }
+        previousX = gamepad1.x;
+        previousY = gamepad1.y;
+        previousLeft = gamepad1.dpad_left;
+        previousRight = gamepad1.dpad_right;
+        telemetry.addData("SERVO_CENTER", "%.4f", TurretCalibration.SERVO_CENTER);
+
         double volts = encoder.getVoltage();
         if (gamepad1.a && !previousA) {
             if (TurretCalibration.validVoltage(volts)) {
                 calibration.saveForward(volts);
-                status = "Forward zero saved on Hub. Tap A to replace.";
+                status = "Test encoder zero saved on Hub. Tap A to replace.";
             } else {
                 status = "Invalid reading. Zero unchanged.";
             }
