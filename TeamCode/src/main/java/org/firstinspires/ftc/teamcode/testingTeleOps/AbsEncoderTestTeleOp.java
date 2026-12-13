@@ -12,7 +12,9 @@ public class AbsEncoderTestTeleOp extends OpMode {
     private AnalogInput encoder;
     private TurretCalibration calibration;
     private TurretSubsystem turret;
-    private boolean previousA, previousX, previousY, previousLeft, previousRight;
+    private boolean previousA, previousB, previousX, previousY, previousLeft, previousRight;
+    private double minVolts;
+    private double maxVolts;
     private double previousAngle = Double.NaN;
     private double previousCenter = Double.NaN;
     private int previousSign;
@@ -28,6 +30,9 @@ public class AbsEncoderTestTeleOp extends OpMode {
 
     @Override
     public void start() {
+        minVolts = Double.POSITIVE_INFINITY;
+        maxVolts = Double.NEGATIVE_INFINITY;
+        previousB = gamepad1.b;
         previousA = gamepad1.a;
         previousX = gamepad1.x;
         previousY = gamepad1.y;
@@ -62,6 +67,24 @@ public class AbsEncoderTestTeleOp extends OpMode {
         telemetry.addData("SERVO_CENTER", "%.4f", TurretCalibration.SERVO_CENTER);
 
         double volts = encoder.getVoltage();
+        if (gamepad1.b && !previousB) {
+            minVolts = Double.POSITIVE_INFINITY;
+            maxVolts = Double.NEGATIVE_INFINITY;
+        }
+        previousB = gamepad1.b;
+        // Record raw samples independently of the assumed 3.3 V angle scale.
+        // The shaft wraps, so these extrema are not the physical turret stops.
+        if (Double.isFinite(volts) && volts >= 0.0) {
+            minVolts = Math.min(minVolts, volts);
+            maxVolts = Math.max(maxVolts, volts);
+        }
+        if (minVolts <= maxVolts) {
+            telemetry.addData("Min / max (V)", "%.4f / %.4f", minVolts, maxVolts);
+            telemetry.addData("Span (V)", "%.4f", maxVolts - minVolts);
+        } else {
+            telemetry.addLine("Waiting for a valid voltage sample.");
+        }
+        telemetry.addLine("B resets the voltage range.");
         if (gamepad1.a && !previousA) {
             if (TurretCalibration.validVoltage(volts)) {
                 calibration.saveForward(volts);
