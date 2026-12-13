@@ -2,18 +2,17 @@ package org.firstinspires.ftc.teamcode.TeleOps;
 
 
 import com.pedropathing.drivetrain.DrivePowers;
-import com.pedropathing.follower.ManualDrive;
 import com.pedropathing.math.Pose;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 
 import com.pedropathing.follower.Follower;
-import com.pedropathing.math.Vector;
 
 import org.firstinspires.ftc.teamcode.pedro.Constants;
 import org.firstinspires.ftc.teamcode.subsystems.IntakeSubsystem_Motor;
 import org.firstinspires.ftc.teamcode.subsystems.ShooterSubsystemFF;
 import org.firstinspires.ftc.teamcode.subsystems.StopperSubsystem;
+import org.firstinspires.ftc.teamcode.subsystems.TurretCalibration;
 import org.firstinspires.ftc.teamcode.subsystems.TurretSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.VisionSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.LightSubsystem;
@@ -63,7 +62,6 @@ public class blueTeleop extends OpMode {
     private static final double MAX_RPM = 6000;
     private static final double MIN_RPM = 0;
 
-    private boolean shooting = false;
     //Shooting Boost
     private boolean SHOOT_BOOST_ENABLED = false;
     private long shootBoostStartNs = 0;
@@ -78,10 +76,8 @@ public class blueTeleop extends OpMode {
     private boolean prevEffectiveBumper = false;
 
 
-    /**configs
-     *
-     */
-    TurretSubsystem.Config turretConfig = new TurretSubsystem.Config();
+    private TurretCalibration turretCalibration;
+    private String turretStatus = "Run Abs Encoder Test and tap A facing forward";
 
     /**
      * Aiming
@@ -150,8 +146,7 @@ public class blueTeleop extends OpMode {
 
     @Override
     public void init() {
-        // Replace with the measured voltage when the turret points forward.
-        turretConfig.encoderCenterVolts = 1.5;
+        turretCalibration = new TurretCalibration(hardwareMap);
 
         follower = Constants.create(hardwareMap);
 
@@ -165,22 +160,11 @@ public class blueTeleop extends OpMode {
         visionAim.setSelectionMode(
                 VisionSubsystem.SelectionMode.MOST_TAGS
         );
-        //turret = new TurretSubsystem(hardwareMap, turretConfig);
 
         shooter.setTargetRpm(DEFAULT_RPM);
         stopper.off();
 
         powerMonitor = new PowerMonitor(hardwareMap);
-
-        /*
-        tracking = new TurretTracking(
-                turret,
-                new TurretTracking.Target(LOWER_TARGET_X, LOWER_TARGET_Y),
-                new TurretTracking.Target(UPPER_TARGET_X, UPPER_TARGET_Y),
-                FIELD_MIDPOINT_Y
-        );
-
-         */
     }
 
     @Override
@@ -223,7 +207,13 @@ public class blueTeleop extends OpMode {
             isBlue = false;
         }
 
-        visionAim.setAlliance(isBlue); // Add this.
+        visionAim.setAlliance(isBlue);
+        double center = turretCalibration.centerVolts();
+        if (TurretCalibration.validVoltage(center)) {
+            telemetry.addData("Turret forward zero", "%.4f V", center);
+        } else {
+            telemetry.addData("Turret disabled", turretStatus);
+        }
 
         telemetry.addLine(autoLabel);
         telemetry.addLine(blueLabel);
@@ -262,7 +252,21 @@ public class blueTeleop extends OpMode {
                 SHOOTER_OFFSET
         );
 
-
+        // Use the final alliance selection, including Auto, before building targets.
+        visionAim.setAlliance(isBlue);
+        TurretSubsystem.Config config = new TurretSubsystem.Config();
+        config.encoderCenterVolts = turretCalibration.centerVolts();
+        if (TurretCalibration.validVoltage(config.encoderCenterVolts)) {
+            try {
+                turret = new TurretSubsystem(hardwareMap, config);
+                tracking = new TurretTracking(turret,
+                        new TurretTracking.Target(lowerGoalX, lowerGoalY),
+                        new TurretTracking.Target(upperGoalX, upperGoalY),
+                        FIELD_MIDPOINT_Y);
+            } catch (IllegalArgumentException ex) {
+                turretStatus = ex.getMessage();
+            }
+        }
 
         // Default pose when starting without Auto.
         Pose startPose = new Pose(72, 72, Math.toRadians(90));
@@ -406,12 +410,11 @@ public class blueTeleop extends OpMode {
         follower.update();
         Pose robotPose = follower.pose();
 
-        //tracking.update(robotPose.x(), robotPose.y(), robotPose.heading());
-        // Math.toDegrees() is a built-in java method
-
-        /*
-        need OpModeStorage.autonomousEndPose = follower.pose(); in auto to record pose to transition
-         */
+        // TurretTracking also samples the encoder. Keep a single update per loop.
+        if (tracking != null) {
+            tracking.update(robotPose.x(), robotPose.y(), robotPose.heading());
+        }
+        boolean turretReady = tracking != null && tracking.isAligned();
 
         /**
          * Intake Subsystem
@@ -465,65 +468,22 @@ public class blueTeleop extends OpMode {
         boolean physicalBumper = gamepad1.left_bumper;
         long now = System.nanoTime();
 
-// Detect a new physical press
         if (physicalBumper && !prevShootBumper) {
             bumperActiveUntilNs = now + MIN_BUMPER_NS;
-            feedStartNs = now + 300_000_000L;
             shootBoostStartNs = 0;
         }
-
-// Treat bumper as held for at least 1 second
-        boolean shootBumper =
-                physicalBumper || now < bumperActiveUntilNs;
-
-// Detect the end of the effective bumper hold
+        boolean shootBumper = physicalBumper || now < bumperActiveUntilNs;
         if (!shootBumper && prevEffectiveBumper) {
             intakeOn = true;
-            feedStartNs = 0;
             transferResumeNs = now + 500_000_000L;
         }
-
         prevShootBumper = physicalBumper;
         prevEffectiveBumper = shootBumper;
 
-        boolean waitingToFeed = shootBumper && now < feedStartNs;
-
-// Open the stopper immediately.
-        if (shootBumper || gamepad1.b) {
-            stopper.on();
-        } else {
-            stopper.off();
-        }
-
-// Left bumper takes priority over B.
-        if (shootBumper) {
-            intakeOn = true;
-
-            if (waitingToFeed) {
-                intake.off();
-            } else {
-                intake.on(1); // Slow speed
-            }
-
-        } else if (now < transferResumeNs) {
-            // Keep transfer off for 0.2s after bumper ends
-            intake.off();
-
-        } else if (intakeOn) {
-            if (gamepad1.b) {
-                intake.on(1); // Slow mode
-            } else {
-                intake.on();  // Normal speed
-            }
-
-        } else {
-            intake.off();
-        }
-
-// Start the shooter boost when feeding actually begins.
+        // Start the shooter boost when feeding actually begins.
         boolean boostActive = SHOOT_BOOST_ENABLED
                 && shootBumper
-                && !waitingToFeed
+                && turretReady && feedStartNs != 0 && now >= feedStartNs
                 && shooterEnabled
                 && shooter.getTargetRpm() > 0.0;
 
@@ -546,13 +506,51 @@ public class blueTeleop extends OpMode {
 
         shooter.update(shooterEnabled, addedPower);
 
-        //light subsystem
-        light.update(shooter);
+        // Start the delay when the stopper actually opens. A lost alignment
+        // closes it immediately and requires a fresh delay before resuming.
+        boolean canFeed = turretReady && shooterEnabled && shooter.isReady();
+        boolean openStopper = canFeed && (shootBumper || gamepad1.b);
+        if (openStopper) {
+            stopper.on();
+        } else {
+            stopper.off();
+        }
+        if (!shootBumper || !canFeed) {
+            feedStartNs = 0;
+        } else if (feedStartNs == 0) {
+            feedStartNs = now + 300_000_000L;
+        }
+        boolean waitingToFeed = shootBumper && (!canFeed || now < feedStartNs);
+
+        if (shootBumper) intakeOn = true;
+        if (waitingToFeed || (!shootBumper && now < transferResumeNs) || !intakeOn) {
+            intake.off();
+        } else {
+            intake.on();
+        }
+
+        // Green indicates both alignment and flywheel readiness.
+        if (shooter.isReady() && !turretReady) light.setPurple();
+        else light.update(shooter);
 
         /**
          * Telemetry
          */
-        //robot pose
+        if (tracking == null) {
+            telemetry.addData("Turret disabled", turretStatus);
+        } else {
+            telemetry.addData("Turret", "%s / %s", turret.getState(), tracking.getSelectedHalf());
+            telemetry.addData("Turret requested / target / actual (deg)", "%.1f / %.1f / %.1f",
+                    Math.toDegrees(tracking.getRequestedAngleRadians()),
+                    Math.toDegrees(turret.getTargetAngleRadians()),
+                    Math.toDegrees(turret.getAngleRadians()));
+            telemetry.addData("Turret encoder (V)", "%.4f", turret.getEncoderVoltage());
+        }
+        telemetry.addData("Turret aligned", turretReady);
+        telemetry.addData("Intake actual / target RPM", "%.0f / %.0f",
+                intake.getIntakeRpm(), intake.getIntakeTargetRpm());
+        telemetry.addData("Feed actual / target RPM", "%.0f / %.0f",
+                intake.getFeedRpm(), intake.getFeedTargetRpm());
         telemetry.addData("Robot X", robotPose.x());
         telemetry.addData("Robot Y", robotPose.y());
         telemetry.addData("Heading deg", Math.toDegrees(robotPose.heading()));
@@ -575,7 +573,8 @@ public class blueTeleop extends OpMode {
         telemetry.addData("Shooter Enabled", shooterEnabled);
         telemetry.addData("Target RPM", shooter.getTargetRpm());
         telemetry.addData("Current RPM", shooter.getVelocityRpm());
-        telemetry.addData("Ready", shooter.isReady());
+        telemetry.addData("Shooter ready", shooter.isReady());
+        telemetry.addData("Feed permitted", canFeed);
 
         telemetry.addData("Boost enabled", SHOOT_BOOST_ENABLED);
         telemetry.addData("Added power", "%.3f", addedPower);
@@ -589,21 +588,6 @@ public class blueTeleop extends OpMode {
         telemetry.addData("Motor Power Command", shooter.getPowerCmd());
         telemetry.addData("Shooter Target RPM", shooter.getTargetRpm());
         telemetry.addData("Shooter Actual RPM", shooter.getVelocityRpm());
-
-        /*
-        //turret
-        telemetry.addData("Target half", tracking.getSelectedHalf());
-        telemetry.addData("Target distance (in)", tracking.getDistanceInches());
-
-        telemetry.addData("Requested aim (deg)",
-                Math.toDegrees(tracking.getRequestedAngleRadians()));
-
-        telemetry.addData("Measured turret (deg)",
-                Math.toDegrees(turret.getAngleRadians()));
-
-        telemetry.addData("Turret state", turret.getState());
-        telemetry.addData("Turret aligned", tracking.isAligned());
-        */
 
         telemetry.addData("Expansion power W", "%.1f", expansionWatts);
         telemetry.addData("Drive limited", driveLimited);
@@ -641,6 +625,10 @@ public class blueTeleop extends OpMode {
 
     @Override
     public void stop() {
+        if (tracking != null) tracking.stop();
+        if (intake != null) intake.off();
+        if (stopper != null) stopper.off();
+        if (shooter != null) shooter.stop();
         if (autoAim != null) autoAim.cancel();
         if (visionAim != null) visionAim.cancel();
         if (vision != null) vision.stop();

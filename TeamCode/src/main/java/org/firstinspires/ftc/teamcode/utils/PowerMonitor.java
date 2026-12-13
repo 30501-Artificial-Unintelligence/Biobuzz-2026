@@ -8,6 +8,7 @@ import com.qualcomm.robotcore.hardware.HardwareMap;
 
 import org.firstinspires.ftc.robotcore.external.navigation.CurrentUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.VoltageUnit;
+import org.firstinspires.ftc.teamcode.subsystems.IntakeSubsystem_Motor;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -25,7 +26,7 @@ public final class PowerMonitor {
     private static final String[] DRIVE = {
             "frontLeft", "frontRight", "backLeft", "backRight"
     };
-    private static final String[] INTAKE = {"intakeMotor", "intakeMotor2"};
+    private static final String[] INTAKE = {IntakeSubsystem_Motor.INTAKE_NAME, IntakeSubsystem_Motor.FEED_NAME};
     private static final String[] SHOOTER = {"motor_one", "motor_two"};
 
     private final Map<String, DcMotorEx> motors = new LinkedHashMap<>();

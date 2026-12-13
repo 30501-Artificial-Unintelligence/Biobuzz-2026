@@ -1,56 +1,34 @@
 package org.firstinspires.ftc.teamcode.subsystems;
 
-import static org.firstinspires.ftc.robotcore.external.BlocksOpModeCompanion.hardwareMap;
-
 import com.qualcomm.robotcore.hardware.AnalogInput;
 import com.qualcomm.robotcore.hardware.HardwareMap;
-import com.qualcomm.robotcore.hardware.Servo;
+import com.qualcomm.robotcore.hardware.PwmControl;
+import com.qualcomm.robotcore.hardware.ServoImplEx;
 
 /**
- * Single positional servo, absolute analog encoder on the SERVO shaft.
- * All public angles/rates use radians and radians/second, robot-relative.
- * Positive angle is counterclockwise; zero is the robot's forward direction.
- * No Pedro, Pinpoint, command framework, or projectile math dependency.
- *
- * Calibrate encoderCenterVolts with the turret mechanically centered, then
- * verify servo center, direction, travel and limits before running full travel.
- * Servo travel means the measured travel across SDK positions 0..1 with the
- * PWM range you actually use. Do not change Servo direction/scaleRange elsewhere.
- * Analog feedback cannot reliably detect a disconnected wire that reads a
- * plausible voltage, nor backlash/slip downstream of this encoder.
- *
- * Usage: construct once; call setTargetAngleRadians then update once per loop.
- * Feed permission must include atTarget(), alongside shooter/SOTM readiness.
- * stop() stops new commands; it does NOT disable servo PWM or remove holding torque.
+ * Two positional SWYFT servos drive a bounded turret. Angles are robot-relative
+ * radians, positive CCW from forward. Feedback determines readiness and motion
+ * state. The servo command itself uses the calibrated linear position mapping.
  */
 public final class TurretSubsystem {
     public enum State {
         DISABLED,       // Read feedback, but do not send new servo commands.
         TRACKING,       // Follow the selected mechanically reachable target.
-        BOUNDARY_HOLD,  // Target is just beyond a limit; wait before committing to unwind.
-        UNWINDING,      // Moving/holding on the selected opposite side; shooting blocked.
+        BOUNDARY_HOLD,  // Rear gap or hysteresis band. No feed.
+        UNWINDING,      // Crossing through the front to reach the other side.
         SENSOR_FAULT   // A reading failed the voltage or mechanical-range checks.
     }
 
     /** Set these BEFORE constructing Turret. Values are copied, not updated live. */
     public static final class Config {
-        // Measured servo-shaft travel across SDK commands 0..1 with your PWM settings.
-        public double servoTravelDeg = 270.0; // PROVISIONAL: measure this.
-        // One servo revolution produces 1.745 turret revolutions.
-        public double turretPerServoRatio = 1.745;
-        // Servo command that physically points the turret forward.
-        public double servoCenterPosition = 0.5;
-        // +1 if increasing the command moves counterclockwise; otherwise -1.
-        public int servoSign = 1;
-        // +1 if increasing encoder angle means counterclockwise turret motion.
-        public int encoderSign = 1;
-        // Voltage span representing one complete encoder revolution.
-        public double encoderFullScaleVolts = 3.3;
-        // Measure this voltage with the turret physically pointing forward.
-        public double encoderCenterVolts = Double.NaN; // REQUIRED calibration.
-        // Mechanical limits relative to forward; never command beyond these.
-        public double minAngleDeg = -180.0;
-        public double maxAngleDeg = 180.0;
+        public double servoCenterPosition = TurretCalibration.SERVO_CENTER;
+        public int servoSign = TurretCalibration.SERVO_SIGN;
+        public boolean reverseSecondServo = TurretCalibration.REVERSE_SECOND_SERVO;
+        public int encoderSign = TurretCalibration.ENCODER_SIGN;
+        public double encoderCenterVolts = Double.NaN;
+        // Nominal travel is +/-170.526 degrees. Leave a small endpoint margin.
+        public double minAngleDeg = -170.0;
+        public double maxAngleDeg = 170.0;
         // Target must pass this far beyond the boundary to trigger an unwind.
         public double boundaryHysteresisDeg = 3.0;
         // Maximum immediate position error permitted by readyToLaunch().
@@ -59,13 +37,13 @@ public final class TurretSubsystem {
         public double velocityFilterSeconds = 0.05;
     }
 
-    private final Servo servo;
+    private final ServoImplEx servo;
+    private final ServoImplEx servo2;
+    private final boolean reverseSecondServo;
     private final AnalogInput encoder;
-    // Immutable calibration. Internal angles use radians.
-    private final double turretPerServoRatio;
-    private final double turretRadiansPerServoPosition;  // TURRET radians corresponding to servo positions 0..1.
+    private static final double TURRET_RADIANS_PER_POSITION = Math.toRadians(
+            TurretCalibration.SERVO_TRAVEL_DEG * TurretCalibration.TURRET_PER_SERVO);
     private final double servoCenterPosition;
-    private final double encoderFullScaleVolts;
     private final double encoderCenterVolts;
     private final double minAngleRadians;
     private final double maxAngleRadians;
@@ -78,36 +56,39 @@ public final class TurretSubsystem {
     private boolean enabled;
     private boolean hasSample;     // At least one valid encoder reading is available.
     private boolean hasTarget;     // A target has been selected since the last stop.
-    private boolean branchLocked;  // Keep the selected side during an unwind.
     private double angle;          // Measured physical turret angle.
     private double velocity;       // Filtered measured turret angular velocity.
     private double target;         // Selected physical target inside mechanical limits.
     private double requested;      // Desired direction, normalized to [-pi, pi).
-    private double branchTarget;   // Equivalent direction before clamping during unwind.
     private double voltage;
     private double lastTime = Double.NaN; // Unset until the first update.
     private boolean aligned;
     private static final double TAU = 2.0 * Math.PI; // One full revolution in radians.
 
     public TurretSubsystem(HardwareMap hardwareMap, Config c) {
-        // Get hardware using the names in your robot configuration.
-        this.servo = hardwareMap.get(Servo.class, "turretServo");
-        this.encoder = hardwareMap.get(AnalogInput.class, "turretEncoder");
-
-        turretPerServoRatio = c.turretPerServoRatio;
-        turretRadiansPerServoPosition = Math.toRadians(c.servoTravelDeg) * turretPerServoRatio;
+        servo = hardwareMap.get(ServoImplEx.class, "turretServo");
+        servo2 = hardwareMap.get(ServoImplEx.class, "turretServo2");
+        encoder = hardwareMap.get(AnalogInput.class, TurretCalibration.ENCODER_NAME);
+        reverseSecondServo = c.reverseSecondServo;
         servoCenterPosition = c.servoCenterPosition;
-        encoderFullScaleVolts = c.encoderFullScaleVolts;
         encoderCenterVolts = c.encoderCenterVolts;
         servoSign = c.servoSign;
         encoderSign = c.encoderSign;
-        minAngleRadians = Math.toRadians(c.minAngleDeg);
-        maxAngleRadians = Math.toRadians(c.maxAngleDeg);
+        // A center trim reduces available travel on one side. Intersect the
+        // mechanical limits with the angles reachable at the PWM endpoints.
+        double atZero = -servoSign * servoCenterPosition * TURRET_RADIANS_PER_POSITION;
+        double atOne = servoSign * (1.0 - servoCenterPosition) * TURRET_RADIANS_PER_POSITION;
+        minAngleRadians = Math.max(Math.toRadians(c.minAngleDeg), Math.min(atZero, atOne));
+        maxAngleRadians = Math.min(Math.toRadians(c.maxAngleDeg), Math.max(atZero, atOne));
         boundaryHysteresisRadians = Math.toRadians(c.boundaryHysteresisDeg);
         alignmentToleranceRadians = Math.toRadians(c.alignmentToleranceDeg);
         velocityFilterSeconds = c.velocityFilterSeconds;
         // Check calibration once at construction, before any servo command.
         validateConfiguration();
+        // SWYFT factory 270-degree travel uses the full 500-2500 us signal.
+        PwmControl.PwmRange range = new PwmControl.PwmRange(500, 2500);
+        servo.setPwmRange(range);
+        servo2.setPwmRange(range);
     }
 
     /**
@@ -117,10 +98,7 @@ public final class TurretSubsystem {
     private void validateConfiguration() {
         // NaN means "not a number". We use it for an unset encoder center.
         // Infinity is also invalid: neither can describe a physical calibration.
-        requireFinite("turretPerServoRatio", turretPerServoRatio);
-        requireFinite("servo travel multiplied by gear ratio", turretRadiansPerServoPosition);
         requireFinite("servoCenterPosition", servoCenterPosition);
-        requireFinite("encoderFullScaleVolts", encoderFullScaleVolts);
         requireFinite("encoderCenterVolts (measure with turret centered)", encoderCenterVolts);
         requireFinite("minAngleDeg", minAngleRadians);
         requireFinite("maxAngleDeg", maxAngleRadians);
@@ -128,22 +106,13 @@ public final class TurretSubsystem {
         requireFinite("alignmentToleranceDeg", alignmentToleranceRadians);
         requireFinite("velocityFilterSeconds", velocityFilterSeconds);
 
-        validateGearingAndDirections();
+        validateDirections();
         validateEncoderCalibration();
         validateMechanicalLimits();
         validateTuning();
-        validateServoCommandRange();
     }
 
-    private void validateGearingAndDirections() {
-        // Ratios and travel are positive magnitudes. Direction is handled
-        // separately by servoSign and encoderSign, each either +1 or -1.
-        if (turretPerServoRatio <= 0) {
-            throw new IllegalArgumentException("turretPerServoRatio must be positive");
-        }
-        if (turretRadiansPerServoPosition <= 0) {
-            throw new IllegalArgumentException("servoTravelDeg must be positive");
-        }
+    private void validateDirections() {
         if (servoSign != 1 && servoSign != -1) {
             throw new IllegalArgumentException("servoSign must be +1 or -1");
         }
@@ -153,23 +122,8 @@ public final class TurretSubsystem {
     }
 
     private void validateEncoderCalibration() {
-        if (encoderFullScaleVolts <= 0) {
-            throw new IllegalArgumentException("encoderFullScaleVolts must be positive");
-        }
-        if (encoderCenterVolts < 0 || encoderCenterVolts > encoderFullScaleVolts) {
-            throw new IllegalArgumentException(
-                    "encoderCenterVolts must be between 0 and encoderFullScaleVolts");
-        }
-
-        // The analog sensor repeats its reading every encoder revolution.
-        // This class interprets readings within +/-180 ENCODER degrees of center.
-        // Divide turret limits by the ratio to check that encoder-side range.
-        // The endpoints must be strictly inside that interval to avoid ambiguity.
-        double minimumEncoderAngle = minAngleRadians / turretPerServoRatio;
-        double maximumEncoderAngle = maxAngleRadians / turretPerServoRatio;
-        if (minimumEncoderAngle <= -Math.PI || maximumEncoderAngle >= Math.PI) {
-            throw new IllegalArgumentException(
-                    "Turret limits must stay within +/-180 encoder degrees of center");
+        if (!TurretCalibration.validVoltage(encoderCenterVolts)) {
+            throw new IllegalArgumentException("Set forward zero in Abs Encoder Test");
         }
     }
 
@@ -180,16 +134,10 @@ public final class TurretSubsystem {
                     "minAngleDeg must be negative and maxAngleDeg must be positive");
         }
 
-        // The current target selector assumes every aiming direction is reachable.
-        // It therefore needs at least 360 degrees of total mechanical travel.
-        // Supporting less travel needs explicit handling for unreachable directions.
-        double totalTravel = maxAngleRadians - minAngleRadians;
-        double roundingAllowance = 1e-9; // Radians; floating-point rounding only.
-        if (totalTravel < TAU - roundingAllowance) {
-            throw new IllegalArgumentException("Total turret travel must be at least 360 degrees");
-        }
-        if (totalTravel >= 2 * TAU) {
-            throw new IllegalArgumentException("This implementation requires less than 720 degrees of travel");
+        // A single-turn sensor must identify the physical side unambiguously.
+        double limit = Math.PI * Math.min(1.0, TurretCalibration.TURRET_PER_ENCODER);
+        if (minAngleRadians <= -limit || maxAngleRadians >= limit) {
+            throw new IllegalArgumentException("Limits must be inside one turret and encoder turn");
         }
     }
 
@@ -208,22 +156,6 @@ public final class TurretSubsystem {
         // Zero disables smoothing; negative filter time has no physical meaning.
         if (velocityFilterSeconds < 0) {
             throw new IllegalArgumentException("velocityFilterSeconds cannot be negative");
-        }
-    }
-
-    private void validateServoCommandRange() {
-        // The SDK accepts servo positions from 0 to 1. Check both mechanical
-        // endpoints; the linear mapping then keeps every angle between them valid.
-        // This also catches a center position that leaves insufficient travel.
-        double positionAtMinimum = positionFor(minAngleRadians);
-        double positionAtMaximum = positionFor(maxAngleRadians);
-        if (positionAtMinimum < 0 || positionAtMinimum > 1) {
-            throw new IllegalArgumentException(
-                    "Minimum turret angle maps outside servo positions 0..1; check center/travel/ratio");
-        }
-        if (positionAtMaximum < 0 || positionAtMaximum > 1) {
-            throw new IllegalArgumentException(
-                    "Maximum turret angle maps outside servo positions 0..1; check center/travel/ratio");
         }
     }
 
@@ -256,16 +188,11 @@ public final class TurretSubsystem {
         double dt = finite(lastTime) ? nowSeconds - lastTime : 0;
         lastTime = nowSeconds;
         voltage = encoder.getVoltage();
-        if (!finite(voltage) || voltage < 0 || voltage > encoderFullScaleVolts + 0.02) {
+        double measured = TurretCalibration.angleRadians(voltage, encoderCenterVolts, encoderSign);
+        if (!finite(measured)) {
             fault();
             return;
         }
-        // Convert volts -> encoder revolutions -> encoder radians from center.
-        // Wrap on the ENCODER side first, then apply the speed-increasing gearing.
-        // Example: +10 encoder degrees gives +17.45 turret degrees (sign = +1).
-        double encoderRevolutionsFromCenter = (voltage - encoderCenterVolts) / encoderFullScaleVolts;
-        double encoderAngleFromCenter = wrap(encoderRevolutionsFromCenter * TAU);
-        double measured = encoderSign * turretPerServoRatio * encoderAngleFromCenter;
         if (measured < minAngleRadians - alignmentToleranceRadians || measured > maxAngleRadians + alignmentToleranceRadians) {
             fault();
             return;
@@ -288,63 +215,39 @@ public final class TurretSubsystem {
             return;
         }
 
-        // Equivalent directions differ by whole revolutions. Choose the valid one
-        // closest to the measured physical angle, not the shortest circular error.
-        double candidate = nearestValid(requested, angle);
-        if (!hasTarget) {
-            // First command after startup/stop: establish which equivalent to use.
-            target = candidate;
-            branchTarget = candidate;
-            branchLocked = Math.abs(target - angle) > Math.PI;
-            hasTarget = true;
-        } else if (!branchLocked) {
-            // Follow the previous command branch until it exceeds a limit by
-            // hysteresis; this avoids 179.9/-179.9 noise causing repeated sweeps.
-            double continuous = nearestEquivalent(requested, target);
-            boolean crossing = Math.abs(candidate - target) > Math.PI;
-            if (crossing && continuous >= minAngleRadians - boundaryHysteresisRadians
-                    && continuous <= maxAngleRadians + boundaryHysteresisRadians) {
-                target = clamp(continuous);
-                state = State.BOUNDARY_HOLD;
-                resetAlignment();
-                servo.setPosition(positionFor(target));
-                return;
-            }
-            target = candidate;
-            if (crossing || Math.abs(target - angle) > Math.PI) {
-                branchLocked = true;
-                branchTarget = target;
-            }
+        // The rear sector is unreachable. Stay on the current side through
+        // +/-180 noise, then require re-entry beyond the opposite edge before
+        // sweeping across the front. Never report alignment at a clipped target.
+        double reference = hasTarget ? target : angle;
+        boolean opposite = hasTarget && Math.abs(requested - reference) > Math.PI;
+        boolean inGap = requested < minAngleRadians || requested > maxAngleRadians;
+        boolean atOppositeEdge = opposite && (requested < minAngleRadians + boundaryHysteresisRadians
+                || requested > maxAngleRadians - boundaryHysteresisRadians);
+        boolean holding = inGap || atOppositeEdge;
+        if (holding) {
+            boolean holdLeft = Math.abs(reference) < 1e-9 ? requested > 0 : reference > 0;
+            target = holdLeft ? maxAngleRadians : minAngleRadians;
         } else {
-            // Keep the chosen branch during the sweep. If the requested aim
-            // retreats across the seam, hold this side's limit until it returns
-            // sufficiently inside. Shooting remains blocked throughout.
-            branchTarget = nearestEquivalent(requested, target);
-            target = clamp(branchTarget);
+            target = requested;
         }
+        hasTarget = true;
 
-        // Physical error is NOT wrapped: +179 to -176 requires a -355 degree move.
-        boolean reached = Math.abs(target - angle) <= alignmentToleranceRadians;
-        // Release the unwind lock only after reaching a target beyond the hold band.
-        // A target that stays in the boundary band can keep UNWINDING active even
-        // after motion stops. This is the current conservative boundary behavior.
-        boolean interior = target > minAngleRadians + boundaryHysteresisRadians && target < maxAngleRadians - boundaryHysteresisRadians;
-        if (branchLocked && reached && interior
-                && branchTarget >= minAngleRadians && branchTarget <= maxAngleRadians) {
-            branchLocked = false;
-        }
-        state = branchLocked ? State.UNWINDING : State.TRACKING;
-        servo.setPosition(positionFor(target));
-        // Immediate readiness: no dwell timer and no requirement to stop moving.
-        // A moving turret can be ready while accurately following an SOTM target.
+        // A bounded turret cannot take the circular shortcut through the gap.
+        double error = Math.abs(target - angle);
+        boolean reached = error <= alignmentToleranceRadians;
+        boolean unwinding = error > Math.PI || (state == State.UNWINDING && !reached);
+        state = holding ? State.BOUNDARY_HOLD : unwinding ? State.UNWINDING : State.TRACKING;
         aligned = state == State.TRACKING && reached;
+
+        double position = positionFor(target);
+        servo.setPosition(position);
+        servo2.setPosition(reverseSecondServo ? 1.0 - position : position);
     }
 
     /** Stop issuing commands. The positional servo may still move to/hold its last command. */
     public void stop() {
         enabled = false;
         hasTarget = false;
-        branchLocked = false;
         state = State.DISABLED;
         resetAlignment();
     }
@@ -379,12 +282,9 @@ public final class TurretSubsystem {
     }
 
     // Linear calibration; no external PID correction is applied to this command.
-    // With the defaults: position = 0.5 + turretDegrees / 471.15.
     private double positionFor(double radians) {
-        return servoCenterPosition + servoSign * radians / turretRadiansPerServoPosition;
-    }
-    private double clamp(double radians) {
-        return Math.max(minAngleRadians, Math.min(maxAngleRadians, radians));
+        double position = servoCenterPosition + servoSign * radians / TURRET_RADIANS_PER_POSITION;
+        return Math.max(0.0, Math.min(1.0, position));
     }
     private void resetAlignment() {
         aligned = false;
@@ -396,33 +296,6 @@ public final class TurretSubsystem {
         stop();
         hasSample = false;
         state = State.SENSOR_FAULT;
-    }
-    /** Select direction + k * 2*pi within the limits, nearest to the physical angle. */
-    private double nearestValid(double direction, double reference) {
-        double best = Double.NaN;
-        double bestDistance = Double.POSITIVE_INFINITY;
-        // Solve min <= direction + k*TAU <= max for integer k.
-        // ceil rounds the lower bound up; floor rounds the upper bound down.
-        // Tiny allowances preserve endpoints despite floating-point rounding.
-        int first = (int) Math.ceil((minAngleRadians - direction) / TAU - 1e-12);
-        int last = (int) Math.floor((maxAngleRadians - direction) / TAU + 1e-12);
-        for (int k = first; k <= last; k++) {
-            double candidate = clamp(direction + k * TAU);
-            double distance = Math.abs(candidate - reference);
-            if (distance < bestDistance) {
-                best = candidate;
-                bestDistance = distance;
-            }
-        }
-        if (!finite(best)) {
-            throw new IllegalStateException("No reachable equivalent angle");
-        }
-        return best;
-    }
-    /** Closest equivalent direction to a reference; it MAY be outside the limits. */
-    private static double nearestEquivalent(double angle, double reference) {
-        // Round the required revolution count to the nearest integer.
-        return angle + TAU * Math.floor((reference - angle) / TAU + 0.5);
     }
     /** Normalize a DIRECTION into [-pi, pi), not a physical movement error. */
     private static double wrap(double angle) {
