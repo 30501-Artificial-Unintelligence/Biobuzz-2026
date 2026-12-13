@@ -70,7 +70,9 @@ public final class TurretSubsystem {
     private void command(double requestedPosition) {
         position = Math.max(0.0, Math.min(1.0, requestedPosition));
         servo.setPosition(position);
-        servo2.setPosition(reverseSecondServo ? 1.0 - position : position);
+        // Offset the second servo's command by +0.01, including during tuning.
+        double secondPosition = (reverseSecondServo ? 1.0 - position : position) + 0.01;
+        servo2.setPosition(Math.max(0.0, Math.min(1.0, secondPosition)));
     }
 
     /** Stop issuing commands. The servos may still hold the last position. */
