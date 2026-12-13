@@ -57,6 +57,44 @@ public final class TurretCalibration {
         return true;
     }
 
+    /** Atomically save the forward command and both measured activation windows. */
+    public boolean saveHomeSweep(double forward, double upLow, double upHigh,
+            double downLow, double downHigh, double threshold, boolean activeLow, double step) {
+        if (!(forward > 0 && forward < 1) || !validBand(upLow, upHigh)
+                || !validBand(downLow, downHigh) || !(threshold > 0 && threshold < 3.3)
+                || !(step > 0 && step <= 0.02)) return false;
+        boolean saved = prefs.edit()
+                .putFloat(SERVO_CENTER_KEY, (float) forward)
+                .putFloat("homeForward", (float) forward)
+                .putFloat("homeUpLow", (float) upLow).putFloat("homeUpHigh", (float) upHigh)
+                .putFloat("homeDownLow", (float) downLow).putFloat("homeDownHigh", (float) downHigh)
+                .putFloat("homeThreshold", (float) threshold)
+                .putFloat("homeActiveLow", activeLow ? 1 : 0)
+                .putFloat("homeStep", (float) step)
+                .putFloat("homeServoSign", SERVO_SIGN)
+                .putFloat("homeServoTravel", (float) SERVO_TRAVEL_DEG)
+                .putFloat("homeRatio", (float) TURRET_PER_SERVO)
+                .commit();
+        if (saved) {
+            SERVO_CENTER = forward;
+            servoCenterLoaded = true;
+        }
+        return saved;
+    }
+
+    /** Forward, increasing low/high, decreasing low/high. Null until a valid save. */
+    public double[] savedHomeSweep() {
+        double[] result = {prefs.getFloat("homeForward", -1),
+                prefs.getFloat("homeUpLow", -1), prefs.getFloat("homeUpHigh", -1),
+                prefs.getFloat("homeDownLow", -1), prefs.getFloat("homeDownHigh", -1)};
+        return result[0] > 0 && result[0] < 1 && validBand(result[1], result[2])
+                && validBand(result[3], result[4]) ? result : null;
+    }
+
+    private static boolean validBand(double low, double high) {
+        return low >= 0 && high <= 1 && low < high;
+    }
+
     public double centerVolts() {
         return CENTER_VOLTS_OVERRIDE < 0
                 ? prefs.getFloat(ZERO_KEY, -1.0f) : CENTER_VOLTS_OVERRIDE;
