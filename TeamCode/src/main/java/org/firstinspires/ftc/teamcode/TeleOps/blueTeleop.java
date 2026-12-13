@@ -3,6 +3,9 @@ package org.firstinspires.ftc.teamcode.TeleOps;
 
 import com.pedropathing.drivetrain.DrivePowers;
 import com.pedropathing.math.Pose;
+import com.pedropathing.math.Velocity;
+import org.firstinspires.ftc.teamcode.utils.SOTMCalibration;
+import org.firstinspires.ftc.teamcode.utils.SOTMMath;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 
@@ -61,6 +64,12 @@ public class blueTeleop extends OpMode {
     private static final double RPM_STEP = 250;
     private static final double MAX_RPM = 6000;
     private static final double MIN_RPM = 0;
+
+    private boolean sotmEnabled, previousSotmButton, requireFeedRelease;
+    private double manualRpm = DEFAULT_RPM;
+    private double releaseDelay;
+    private SOTMMath.ShotTable shotTable;
+    private String sotmStatus = "OFF";
 
     //Shooting Boost
     private boolean SHOOT_BOOST_ENABLED = false;
@@ -207,6 +216,7 @@ public class blueTeleop extends OpMode {
         visionAim.setAlliance(isBlue);
         telemetry.addData("Turret servo center", "%.4f", TurretCalibration.SERVO_CENTER);
 
+        telemetry.addLine("D-pad right toggles SOTM after Start (default OFF)");
         telemetry.addLine(autoLabel);
         telemetry.addLine(blueLabel);
         telemetry.addLine(redLabel);
@@ -271,6 +281,7 @@ public class blueTeleop extends OpMode {
         prevUp = gamepad1.dpad_up;
         prevDown = gamepad1.dpad_down;
 
+        previousSotmButton = gamepad1.dpad_right;
         intake.startIntake();
         shooterEnabled = true;
 
@@ -398,9 +409,13 @@ public class blueTeleop extends OpMode {
         follower.update();
         Pose robotPose = follower.pose();
 
-        // Send a position command using the latest Pedro pose.
+        if (gamepad1.dpad_right && !previousSotmButton) toggleSotm();
+        previousSotmButton = gamepad1.dpad_right;
+        Velocity motion = follower.velocity();
+        SOTMMath.Solution shot = solveShot(robotPose, motion);
+        boolean solutionOk = !sotmEnabled || (shot != null && shot.valid);
         if (tracking != null) {
-            tracking.update(robotPose.x(), robotPose.y(), robotPose.heading());
+            tracking.update(robotPose.x(), robotPose.y(), robotPose.heading(), shot);
         }
         boolean targetReachable = tracking != null && tracking.isReachable();
 
@@ -424,36 +439,21 @@ public class blueTeleop extends OpMode {
         }
 
         prevX = x1;
-        //RPM adjust
-        // Increase target RPM
         boolean up = gamepad1.dpad_up;
-
-        if (up && !prevUp) {
-            shooter.setTargetRpm(
-                    Math.min(
-                            MAX_RPM,
-                            shooter.getTargetRpm() + RPM_STEP
-                    )
-            );
-        }
-
-        prevUp = up;
-
-        // Decrease target RPM
         boolean down = gamepad1.dpad_down;
-
-        if (down && !prevDown) {
-            shooter.setTargetRpm(
-                    Math.max(
-                            MIN_RPM,
-                            shooter.getTargetRpm() - RPM_STEP
-                    )
-            );
+        if (sotmEnabled) {
+            shooter.setTargetRpm(solutionOk ? shot.targetRpm : 0.0);
+        } else {
+            // Leave the existing manual Panels target editable between button presses.
+            if (up && !prevUp) shooter.setTargetRpm(Math.min(MAX_RPM, shooter.getTargetRpm() + RPM_STEP));
+            if (down && !prevDown) shooter.setTargetRpm(Math.max(MIN_RPM, shooter.getTargetRpm() - RPM_STEP));
         }
-
+        prevUp = up;
         prevDown = down;
 
-        boolean physicalBumper = gamepad1.left_bumper;
+        if (!gamepad1.left_bumper && !gamepad1.b) requireFeedRelease = false;
+        boolean physicalBumper = gamepad1.left_bumper && !requireFeedRelease;
+        boolean bFeed = gamepad1.b && !requireFeedRelease;
         long now = System.nanoTime();
 
         if (physicalBumper && !prevShootBumper) {
@@ -471,7 +471,7 @@ public class blueTeleop extends OpMode {
         // Start the shooter boost when feeding actually begins.
         boolean boostActive = SHOOT_BOOST_ENABLED
                 && shootBumper
-                && targetReachable && feedStartNs != 0 && now >= feedStartNs
+                && solutionOk && targetReachable && feedStartNs != 0 && now >= feedStartNs
                 && shooterEnabled
                 && shooter.getTargetRpm() > 0.0;
 
@@ -495,8 +495,8 @@ public class blueTeleop extends OpMode {
         shooter.update(shooterEnabled, addedPower);
 
         // Gate on reachable geometry and shooter speed. The turret moves open-loop.
-        boolean canFeed = targetReachable && shooterEnabled && shooter.isReady();
-        boolean openStopper = canFeed && (shootBumper || gamepad1.b);
+        boolean canFeed = solutionOk && !requireFeedRelease && targetReachable && shooterEnabled && shooter.isReady();
+        boolean openStopper = canFeed && (shootBumper || bFeed);
         if (openStopper) {
             stopper.on();
         } else {
@@ -510,7 +510,7 @@ public class blueTeleop extends OpMode {
         boolean waitingToFeed = shootBumper && (!canFeed || now < feedStartNs);
 
         if (shootBumper) intakeOn = true;
-        if (waitingToFeed || (!shootBumper && now < transferResumeNs) || !intakeOn) {
+        if ((bFeed && !solutionOk) || waitingToFeed || (!shootBumper && now < transferResumeNs) || !intakeOn) {
             intake.off();
         } else if (openStopper) {
             intake.feed();
@@ -525,6 +525,15 @@ public class blueTeleop extends OpMode {
         /**
          * Telemetry
          */
+        telemetry.addData("SOTM (D-pad right)", sotmEnabled ? "ON / " + sotmStatus : "OFF");
+        if (requireFeedRelease) telemetry.addLine("Release LB and B before feeding");
+        if (motion != null) telemetry.addData("Field vx / vy (in/s)", "%.2f / %.2f", motion.vx, motion.vy);
+        if (tracking != null) telemetry.addData("Real goal distance (in)", "%.2f", tracking.getDistanceInches());
+        if (shot != null && shot.valid) {
+            telemetry.addData("Effective in / flight s / RPM", "%.2f / %.3f / %.0f",
+                    shot.effectiveDistanceInches, shot.flightSeconds, shot.targetRpm);
+            telemetry.addData("Virtual goal X / Y", "%.2f / %.2f", shot.virtualGoalX, shot.virtualGoalY);
+        }
         if (tracking == null) {
             telemetry.addData("Turret disabled", turretStatus);
         } else {
@@ -588,6 +597,45 @@ public class blueTeleop extends OpMode {
         telemetry.update();
 
 
+    }
+
+    private void toggleSotm() {
+        sotmEnabled = !sotmEnabled;
+        // A pending one-second LB press must never carry over to a different shot.
+        requireFeedRelease = gamepad1.left_bumper || gamepad1.b;
+        prevShootBumper = prevEffectiveBumper = false;
+        bumperActiveUntilNs = feedStartNs = shootBoostStartNs = 0;
+        shotTable = null;
+        if (!sotmEnabled) {
+            shooter.setTargetRpm(manualRpm);
+            sotmStatus = "OFF";
+            return;
+        }
+        manualRpm = shooter.getTargetRpm();
+        releaseDelay = SOTMCalibration.RELEASE_DELAY_S;
+        try {
+            if (!Double.isFinite(releaseDelay) || releaseDelay < 0) {
+                throw new IllegalArgumentException("Set RELEASE_DELAY_S and shot rows in Panels");
+            }
+            shotTable = SOTMCalibration.snapshot();
+        } catch (IllegalArgumentException e) {
+            sotmStatus = e.getMessage();
+        }
+    }
+
+    private SOTMMath.Solution solveShot(Pose pose, Velocity motion) {
+        if (!sotmEnabled || shotTable == null) return null;
+        if (aimMode == AimMode.VISION || tracking == null || motion == null) {
+            sotmStatus = aimMode == AimMode.VISION ? "Vision active" : "Turret or motion unavailable";
+            return null;
+        }
+        TurretTracking.Target goal = tracking.targetForY(pose.y());
+        SOTMMath.Solution shot = SOTMMath.solve(
+                pose.x(), pose.y(), pose.heading(), motion.vx, motion.vy, 0.0, 0.0,
+                goal.xInches, goal.yInches, releaseDelay, shotTable,
+                Math.min(MAX_RPM, ShooterSubsystemFF.MAX_RPM));
+        sotmStatus = shot.status;
+        return shot;
     }
 
     private static double slew(

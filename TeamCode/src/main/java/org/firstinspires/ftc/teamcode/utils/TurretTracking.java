@@ -4,7 +4,7 @@ import org.firstinspires.ftc.teamcode.subsystems.TurretSubsystem;
 
 /**
  * Points the turret at one of two fixed field targets using the CURRENT pose.
- * This is geometric tracking only: no projectile lead or velocity compensation.
+ * An optional SOTM solution supplies the compensated angle for the same field goal.
  * The turret is treated as centered on the robot; its 2 mm offset is ignored.
  *
  * Coordinates: x/y in inches, heading in radians; heading zero faces field +X
@@ -76,9 +76,18 @@ public final class TurretTracking {
         this.midpointYInches = midpointYInches;
     }
 
+    public Target targetForY(double y) {
+        return y < midpointYInches ? lowerHalfTarget : upperHalfTarget;
+    }
+
     /** Call once per active loop with Pedro's freshly updated, cached pose. */
     public void update(double robotXInches, double robotYInches,
                        double robotHeadingRadians) {
+        update(robotXInches, robotYInches, robotHeadingRadians, null);
+    }
+
+    public void update(double robotXInches, double robotYInches,
+                       double robotHeadingRadians, SOTMMath.Solution shot) {
         if (!finite(robotXInches) || !finite(robotYInches)
                 || !finite(robotHeadingRadians)) {
             // Do not keep reporting readiness for an old aim after invalid input.
@@ -86,13 +95,8 @@ public final class TurretTracking {
             return;
         }
 
-        // Switch automatically in BOTH directions. Exactly on the dividing line
-        // uses UPPER. There is no delay or hysteresis in this initial version.
-        // If pose noise causes repeated switches near this line, add a small
-        // spatial hysteresis band here later (separate from turret wrap handling).
-        selectedHalf = robotYInches < midpointYInches
-                ? FieldHalf.LOWER : FieldHalf.UPPER;
-        Target target = getSelectedTarget();
+        Target target = targetForY(robotYInches);
+        selectedHalf = robotYInches < midpointYInches ? FieldHalf.LOWER : FieldHalf.UPPER;
 
         // Field-space vector from the robot center to the selected target.
         double deltaX = target.xInches - robotXInches;
@@ -108,13 +112,11 @@ public final class TurretTracking {
             return;
         }
 
-        // atan2 handles all four quadrants and returns the FIELD aim direction.
-        double fieldAimRadians = Math.atan2(deltaY, deltaX);
-
-        // Subtract robot heading to express the aim relative to robot forward.
-        // Example: field aim 90 deg, robot heading 30 deg -> turret aim +60 deg.
-        requestedAngleRadians = wrapRadians(
-                fieldAimRadians - wrapRadians(robotHeadingRadians));
+        // Keep tracking the real goal when no valid moving shot exists.
+        // TeleOp separately inhibits feeding in that case.
+        requestedAngleRadians = shot != null && shot.valid
+                ? shot.turretAngleRadians
+                : wrapRadians(Math.atan2(deltaY, deltaX) - wrapRadians(robotHeadingRadians));
         hasValidAim = true;
 
         turret.setTargetAngleRadians(requestedAngleRadians);
