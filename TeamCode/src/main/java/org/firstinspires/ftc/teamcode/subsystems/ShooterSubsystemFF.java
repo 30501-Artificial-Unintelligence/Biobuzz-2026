@@ -38,7 +38,7 @@ public class ShooterSubsystemFF {
         motorTwo = hardwareMap.get(DcMotorEx.class, "motor_two");
 
         motor.setDirection(DcMotorSimple.Direction.REVERSE);
-        motorTwo.setDirection(DcMotorSimple.Direction.FORWARD);
+        motorTwo.setDirection(DcMotorSimple.Direction.REVERSE);
 
         motor.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
         motorTwo.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);
@@ -72,7 +72,7 @@ public class ShooterSubsystemFF {
             return;
         }
 
-        actualRpm = motor.getVelocity() * 60.0 / TICKS_PER_REV; // 1:1 drive
+        actualRpm = -motorTwo.getVelocity() * 60.0 / TICKS_PER_REV; // 1:1 drive
         double error = targetRpm - actualRpm;
         long now = System.nanoTime();
         double dt = previousTimeNs == 0 ? 0.0 : (now - previousTimeNs) / 1e9;

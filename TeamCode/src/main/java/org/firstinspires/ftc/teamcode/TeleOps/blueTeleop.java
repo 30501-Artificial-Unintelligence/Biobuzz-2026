@@ -30,7 +30,7 @@ import org.firstinspires.ftc.teamcode.utils.PowerMonitor;
 @Configurable
 @TeleOp(name = "Teleop")
 public class blueTeleop extends OpMode {
-    public static volatile boolean DISABLE_TURRET = false;
+    public static volatile boolean DISABLE_TURRET = true;
     private boolean turretDisabled;
     private Follower follower;
     private TurretTracking tracking;
