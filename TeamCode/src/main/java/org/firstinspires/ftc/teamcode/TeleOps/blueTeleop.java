@@ -16,7 +16,6 @@ import org.firstinspires.ftc.teamcode.pedro.Constants;
 import org.firstinspires.ftc.teamcode.subsystems.IntakeSubsystem_Motor;
 import org.firstinspires.ftc.teamcode.subsystems.ShooterSubsystemFF;
 import org.firstinspires.ftc.teamcode.subsystems.StopperSubsystem;
-import org.firstinspires.ftc.teamcode.subsystems.TurretCalibration;
 import org.firstinspires.ftc.teamcode.subsystems.TurretSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.VisionSubsystem;
 import org.firstinspires.ftc.teamcode.subsystems.LightSubsystem;
@@ -219,7 +218,7 @@ public class blueTeleop extends OpMode {
 
         visionAim.setAlliance(isBlue);
         telemetry.addData("Disable turret", DISABLE_TURRET);
-        telemetry.addData("Turret servo center", "%.4f", TurretCalibration.SERVO_CENTER);
+        telemetry.addLine("CR turret: start physically forward. Zero in Abs Encoder Test.");
 
         telemetry.addLine("D-pad right toggles SOTM after Start (default OFF)");
         telemetry.addLine(autoLabel);
@@ -426,14 +425,14 @@ public class blueTeleop extends OpMode {
             bumperActiveUntilNs = feedStartNs = shootBoostStartNs = 0;
             if (disable) {
                 tracking.stop();
-                turret.disablePwm();
             }
         }
         if (tracking != null && !turretDisabled) {
             tracking.update(robotPose.x(), robotPose.y(), robotPose.heading(), shot);
         }
-        // Only the explicit tuning override bypasses the geometry check.
-        boolean turretAllowsFeed = tracking != null && (turretDisabled || tracking.isReachable());
+        if (tracking != null && turretDisabled) turret.observe();
+        // Only the explicit tuning override bypasses measured turret alignment.
+        boolean turretAllowsFeed = tracking != null && (turretDisabled || tracking.isAligned());
 
         /**
          * Intake Subsystem
@@ -534,7 +533,7 @@ public class blueTeleop extends OpMode {
             intake.on();
         }
 
-        // Purple means the flywheel is ready but the target is unreachable.
+        // Purple means the flywheel is ready but the turret is not aligned.
         if (shooter.isReady() && !turretAllowsFeed) light.setPurple();
         else light.update(shooter);
 
@@ -556,10 +555,12 @@ public class blueTeleop extends OpMode {
             telemetry.addData("Turret", "PWM OFF - manual aim");
         } else {
             telemetry.addData("Turret", "%s / %s", turret.getState(), tracking.getSelectedHalf());
-            telemetry.addData("Turret requested / commanded (deg)", "%.1f / %.1f",
+            telemetry.addData("Turret requested / measured (deg)", "%.1f / %.1f",
                     Math.toDegrees(tracking.getRequestedAngleRadians()),
-                    Math.toDegrees(turret.getTargetAngleRadians()));
-            telemetry.addData("Turret servo command", "%.4f", turret.getCommandedPosition());
+                    turret.getAngleDegrees());
+            telemetry.addData("Turret error (deg) / power", "%.2f / %.3f", turret.getErrorDegrees(), turret.getPower());
+            telemetry.addData("Turret encoder V", "%.3f", turret.getVoltage());
+            if (!turret.getFault().isEmpty()) telemetry.addData("Turret fault", turret.getFault());
         }
         telemetry.addData("Turret allows feed", turretAllowsFeed);
         telemetry.addData("Intake actual / target RPM", "%.0f / %.0f",

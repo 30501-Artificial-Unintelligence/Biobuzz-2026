@@ -1,111 +1,194 @@
 package org.firstinspires.ftc.teamcode.subsystems;
 
+import com.qualcomm.robotcore.hardware.AnalogInput;
+import com.qualcomm.robotcore.hardware.CRServo;
+import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.HardwareMap;
 import com.qualcomm.robotcore.hardware.PwmControl;
-import com.qualcomm.robotcore.hardware.ServoImplEx;
 
-/** Open-loop dual SWYFT turret. All reported values are commands, not measurements. */
+import static org.firstinspires.ftc.teamcode.subsystems.TurretCalibration.*;
+
+/** Sample once per loop, including when manually aiming. Start physically near forward. */
 public final class TurretSubsystem {
-    public enum State { DISABLED, TRACKING, BOUNDARY_HOLD }
+    public enum State { DISABLED, TRACKING, UNCALIBRATED, START_NEAR_FORWARD, FAULT }
 
-    private static final double TRAVEL = TurretCalibration.TURRET_TRAVEL_RAD;
-    private static final double HYSTERESIS = Math.toRadians(3.0);
-
-    private final ServoImplEx servo;
-    private final ServoImplEx servo2;
-    private final boolean reverseSecondServo = TurretCalibration.REVERSE_SECOND_SERVO;
-    private final int sign = TurretCalibration.SERVO_SIGN;
-    private final double center;
-    private final double midpoint;
+    private final CRServo first, second;
+    private final AnalogInput encoder;
+    private final TurretCalibration calibration;
+    private double zero, angle, error = Double.NaN, power;
+    private double integral, velocity, dt, watchAngle;
+    private long lastSample, watchStart, settledSince;
+    private int encoderSign, watchDirection;
+    private boolean initialized, pwmDisabled;
     private State state = State.DISABLED;
-    private double target = Double.NaN;
-    private double position = Double.NaN;
-    private boolean pwmDisabled;
-    private double appliedPreload = 0.010;
+    private String fault = "";
 
-    public TurretSubsystem(HardwareMap hardwareMap) {
-        TurretCalibration.loadServoCenter(hardwareMap);
-        center = TurretCalibration.SERVO_CENTER;
-        midpoint = sign * (0.5 - center) * TRAVEL;
-        if (!(center > 0 && center < 1) || (sign != 1 && sign != -1)) {
-            throw new IllegalArgumentException("Check SERVO_CENTER (0..1) and SERVO_SIGN (+1 or -1)");
-        }
-        servo = hardwareMap.get(ServoImplEx.class, "turretServo");
-        servo2 = hardwareMap.get(ServoImplEx.class, "turretServo2");
-        PwmControl.PwmRange range = new PwmControl.PwmRange(500, 2500);
-        servo.setPwmRange(range);
-        servo2.setPwmRange(range);
+    public TurretSubsystem(HardwareMap map) {
+        first = map.get(CRServo.class, "turretServo");
+        second = map.get(CRServo.class, "turretServo2");
+        encoder = map.get(AnalogInput.class, ENCODER_NAME);
+        calibration = new TurretCalibration(map);
+        zero = calibration.centerVolts();
+        first.setDirection(DcMotorSimple.Direction.FORWARD);
+        second.setDirection(DcMotorSimple.Direction.FORWARD);
+        disablePwm();
     }
 
-    /** Immediately command the robot-relative angle, positive CCW from forward. */
-    public void setTargetAngleRadians(double radians) {
-        if (!Double.isFinite(radians)) {
-            stop();
-            return;
-        }
-        // The slip ring imposes no cable limit. Wrap about the middle of
-        // servo travel so a center trim can put a reachable angle past 180 deg.
-        double relative = Math.atan2(Math.sin(radians - midpoint), Math.cos(radians - midpoint));
-        double previous = target - midpoint;
-        double half = TRAVEL / 2.0;
-        // Avoid switching ends repeatedly as the requested direction crosses the gap.
-        boolean opposite = Double.isFinite(previous) && Math.abs(relative - previous) > Math.PI;
-        boolean holdEdge = opposite && Math.abs(relative) > half - HYSTERESIS;
-        if (Math.abs(relative) > half + 1e-12 || holdEdge) {
-            double side = Double.isFinite(previous) && Math.abs(previous) > 1e-9 ? previous : relative;
-            target = midpoint + Math.copySign(half, side);
-            state = State.BOUNDARY_HOLD;
-        } else {
-            target = midpoint + relative;
-            state = State.TRACKING;
-        }
-        command(center + sign * target / TRAVEL);
+    private static void pwm(CRServo servo, boolean enabled) {
+        if (!(servo instanceof PwmControl)) return;
+        if (enabled) ((PwmControl) servo).setPwmEnable();
+        else ((PwmControl) servo).setPwmDisable();
     }
 
-    /** Manual position steps in the tuning OpMode use the same PWM and direction settings. */
-    public void setTuningPosition(double requestedPosition) {
-        if (!Double.isFinite(requestedPosition)) return;
-        command(requestedPosition);
-        target = sign * (position - center) * TRAVEL;
-    }
-
-    private void command(double requestedPosition) {
-        position = Math.max(0.0, Math.min(1.0, requestedPosition));
-        servo.setPosition(position);
-        appliedPreload = getConfiguredPreload();
-        double secondPosition = (reverseSecondServo ? 1.0 - position : position) + appliedPreload;
-        servo2.setPosition(Math.max(0.0, Math.min(1.0, secondPosition)));
+    private void drive(double command) {
+        power = command;
+        first.setPower(command);
+        second.setPower(command);
         if (pwmDisabled) {
-            servo.setPwmEnable();
-            servo2.setPwmEnable();
+            pwm(first, true);
+            pwm(second, true);
             pwmDisabled = false;
         }
     }
 
-    /** Stop issuing commands. The servos may still hold the last position. */
-    public void stop() {
-        state = State.DISABLED;
-        target = Double.NaN;
-    }
-
-    /** Release both servo channels until the next position command. */
     public void disablePwm() {
-        servo.setPwmDisable();
-        servo2.setPwmDisable();
+        if (pwmDisabled) return;
+        first.setPower(0);
+        second.setPower(0);
+        power = 0;
+        pwm(first, false);
+        pwm(second, false);
         pwmDisabled = true;
     }
 
-    private double getConfiguredPreload() {
-        double preload = TurretCalibration.SERVO_PRELOAD;
-        return Double.isFinite(preload) ? Math.max(0.0, Math.min(0.020, preload)) : appliedPreload;
+    public void stop() {
+        disablePwm();
+        integral = 0;
+        watchStart = settledSince = 0;
+        error = Double.NaN;
+        if (state != State.FAULT) state = State.DISABLED;
     }
 
-    public void refreshTuningPreload() {
-        if (Double.isFinite(position) && getConfiguredPreload() != appliedPreload) command(position);
+    private boolean fail(String reason) {
+        fault = reason;
+        state = State.FAULT;
+        stop();
+        return false;
     }
 
-    public double getAppliedPreload() { return appliedPreload; }
+    public boolean saveForward() {
+        stop();
+        double volts = encoder.getVoltage();
+        if (!calibration.saveForward(volts)) return false;
+        zero = volts;
+        initialized = false;
+        angle = velocity = 0;
+        state = State.DISABLED;
+        fault = "";
+        return true;
+    }
+
+    private boolean sample(long now) {
+        if (state == State.FAULT) return false;
+        if (!validVoltage(zero)) {
+            stop();
+            state = State.UNCALIBRATED;
+            return false;
+        }
+        int sign = ENCODER_SIGN;
+        double next = unwrapDegrees(encoder.getVoltage(), zero, sign, angle);
+        if (!Double.isFinite(next)) return fail("Check encoder voltage/sign");
+        if (!initialized) {
+            // One voltage repeats every 227.37 deg. This check cannot detect a full shaft turn.
+            if (Math.abs(next) > 30) {
+                stop();
+                state = State.START_NEAR_FORWARD;
+                return false;
+            }
+            encoderSign = sign;
+            initialized = true;
+            dt = velocity = 0;
+        } else {
+            dt = (now - lastSample) * 1e-9;
+            if (dt > 0.15 || sign != encoderSign) return fail("Lost turn reference. Recenter and restart");
+            velocity = dt > 0 ? (next - angle) / dt : 0;
+        }
+        angle = next;
+        lastSample = now;
+        return true;
+    }
+
+    /** Keep the turn count current without energizing either servo. */
+    public void observe() {
+        stop();
+        sample(System.nanoTime());
+    }
+
+    public void setTargetAngleRadians(double radians) {
+        long now = System.nanoTime();
+        if (!sample(now)) return;
+        if (!Double.isFinite(radians)) { stop(); return; }
+        double p = kP, i = kI, d = kD, left = kS_LEFT, right = kS_RIGHT;
+        double limit = MAX_POWER, tolerance = TOLERANCE_DEG;
+        int sign = SERVO_SIGN;
+        if (!(limit > 0 && limit <= 1 && tolerance > 0 && tolerance <= 10
+                && p >= 0 && i >= 0 && d >= 0 && left >= 0 && right >= 0
+                && Double.isFinite(p + i + d + left + right) && (sign == 1 || sign == -1))) {
+            fail("Check Panels settings");
+            return;
+        }
+        state = State.TRACKING;
+        double target = Math.toDegrees(Math.atan2(Math.sin(radians), Math.cos(radians)));
+        double previous = error;
+        error = Math.IEEEremainder(target - angle, 360.0);
+        if (Math.abs(error) <= tolerance) {
+            integral = 0;
+            watchStart = 0;
+            if (settledSince == 0) settledSince = now;
+            drive(0);
+            return;
+        }
+        settledSince = 0;
+        if (i == 0 || !Double.isFinite(previous) || previous * error <= 0) integral = 0;
+        // Derivative on measurement avoids a kick when switching goals.
+        double base = p * error - d * velocity;
+        double candidate = integral + i * error * dt;
+        double available = Math.max(0, limit - (error > 0 ? left : right));
+        if (Math.abs(base + candidate) <= available || candidate * error < 0) {
+            integral = Math.max(-limit, Math.min(limit, candidate));
+        }
+        double effort = base + integral;
+        // With zero PID gains allow breakaway testing using kS alone.
+        if (effort == 0 && p == 0 && i == 0 && d == 0) effort = error > 0 ? left : -right;
+        else if (effort != 0) effort += effort > 0 ? left : -right;
+        if (!Double.isFinite(effort)) { fail("Invalid PID output"); return; }
+        double command = Math.max(-limit, Math.min(limit, effort));
+        int direction = command > 0 ? 1 : -1;
+        if (command == 0) watchStart = 0;
+        else if (watchStart == 0 || direction != watchDirection) {
+            watchStart = now;
+            watchAngle = angle;
+            watchDirection = direction;
+        } else if ((angle - watchAngle) * direction < -5) {
+            fail("Wrong direction. Check servo and encoder signs");
+            return;
+        } else if (now - watchStart >= 600_000_000L) {
+            if ((angle - watchAngle) * direction < 0.5) { fail("No encoder progress"); return; }
+            watchAngle = angle;
+            watchStart = now;
+        }
+        drive(sign * command);
+    }
+
+    public boolean isAligned() {
+        return state == State.TRACKING && settledSince != 0 && lastSample - settledSince >= 80_000_000L;
+    }
+
     public State getState() { return state; }
-    public double getTargetAngleRadians() { return target; }
-    public double getCommandedPosition() { return position; }
+    public String getFault() { return fault; }
+    public double getAngleDegrees() { return initialized ? angle : Double.NaN; }
+    public double getErrorDegrees() { return error; }
+    public double getPower() { return power; }
+    public double getVoltage() { return encoder.getVoltage(); }
+    public double getZero() { return zero; }
 }

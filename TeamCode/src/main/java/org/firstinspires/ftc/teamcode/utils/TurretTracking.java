@@ -92,6 +92,7 @@ public final class TurretTracking {
                 || !finite(robotHeadingRadians)) {
             // Do not keep reporting readiness for an old aim after invalid input.
             stop();
+            turret.observe();
             return;
         }
 
@@ -108,7 +109,7 @@ public final class TurretTracking {
         if (!finite(distanceInches) || distanceInches < 1e-6) {
             hasValidAim = false;
             requestedAngleRadians = Double.NaN;
-            turret.stop();
+            turret.observe();
             return;
         }
 
@@ -122,9 +123,9 @@ public final class TurretTracking {
         turret.setTargetAngleRadians(requestedAngleRadians);
     }
 
-    /** Reachability only. No physical alignment feedback is available. */
-    public boolean isReachable() {
-        return hasValidAim && turret.getState() == TurretSubsystem.State.TRACKING;
+    /** True only after the measured turret has settled on the requested aim. */
+    public boolean isAligned() {
+        return hasValidAim && turret.isAligned();
     }
 
     public boolean hasValidAim() { return hasValidAim; }
@@ -140,11 +141,7 @@ public final class TurretTracking {
     public double getRequestedAngleRadians() { return requestedAngleRadians; }
     public double getDistanceInches() { return distanceInches; }
 
-    /**
-     * Stops issuing turret commands and clears aim readiness. This does not
-     * disable servo PWM; the servo can still finish/hold its last command.
-     * A subsequent update() resumes automatic tracking.
-     */
+    /** Stop both CR servos and clear aim readiness. */
     public void stop() {
         hasValidAim = false;
         selectedHalf = null;
