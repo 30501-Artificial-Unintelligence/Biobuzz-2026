@@ -102,6 +102,9 @@ public class AbsEncoderTestTeleOp extends OpMode {
                             : "Center save failed. Use a position strictly between 0 and 1.";
                 }
             }
+            // Refresh the held position only after X has enabled the servos.
+            turret.refreshTuningPreload();
+            telemetry.addData("Servo preload (0..0.020)", "%.4f", turret.getAppliedPreload());
             telemetry.addData("Servo command (record this)", "%.4f", turret.getCommandedPosition());
             telemetry.addLine("Left/right step 0.001 (RB 0.010). LB goes to 0.500.");
             telemetry.addLine("Align, then tap Up = forward or Down = backward to calculate.");
