@@ -20,6 +20,7 @@ public final class TurretSubsystem {
     private State state = State.DISABLED;
     private double target = Double.NaN;
     private double position = Double.NaN;
+    private double appliedPreload = 0.010;
 
     public TurretSubsystem(HardwareMap hardwareMap) {
         TurretCalibration.loadServoCenter(hardwareMap);
@@ -70,8 +71,8 @@ public final class TurretSubsystem {
     private void command(double requestedPosition) {
         position = Math.max(0.0, Math.min(1.0, requestedPosition));
         servo.setPosition(position);
-        // Offset the second servo's command by +0.01, including during tuning.
-        double secondPosition = (reverseSecondServo ? 1.0 - position : position) + 0.01;
+        appliedPreload = getConfiguredPreload();
+        double secondPosition = (reverseSecondServo ? 1.0 - position : position) + appliedPreload;
         servo2.setPosition(Math.max(0.0, Math.min(1.0, secondPosition)));
     }
 
@@ -81,6 +82,16 @@ public final class TurretSubsystem {
         target = Double.NaN;
     }
 
+    private double getConfiguredPreload() {
+        double preload = TurretCalibration.SERVO_PRELOAD;
+        return Double.isFinite(preload) ? Math.max(0.0, Math.min(0.020, preload)) : appliedPreload;
+    }
+
+    public void refreshTuningPreload() {
+        if (Double.isFinite(position) && getConfiguredPreload() != appliedPreload) command(position);
+    }
+
+    public double getAppliedPreload() { return appliedPreload; }
     public State getState() { return state; }
     public double getTargetAngleRadians() { return target; }
     public double getCommandedPosition() { return position; }
