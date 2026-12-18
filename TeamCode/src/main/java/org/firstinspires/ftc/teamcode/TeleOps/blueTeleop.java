@@ -1,6 +1,7 @@
 package org.firstinspires.ftc.teamcode.TeleOps;
 
 
+import com.bylazar.configurables.annotations.Configurable;
 import com.pedropathing.drivetrain.DrivePowers;
 import com.pedropathing.math.Pose;
 import com.pedropathing.math.Velocity;
@@ -26,8 +27,11 @@ import org.firstinspires.ftc.teamcode.utils.AutoAimVision;
 import org.firstinspires.ftc.teamcode.utils.PowerMonitor;
 
 
+@Configurable
 @TeleOp(name = "Teleop")
 public class blueTeleop extends OpMode {
+    public static volatile boolean DISABLE_TURRET = false;
+    private boolean turretDisabled;
     private Follower follower;
     private TurretTracking tracking;
     private AutoAim autoAim;
@@ -214,6 +218,7 @@ public class blueTeleop extends OpMode {
         }
 
         visionAim.setAlliance(isBlue);
+        telemetry.addData("Disable turret", DISABLE_TURRET);
         telemetry.addData("Turret servo center", "%.4f", TurretCalibration.SERVO_CENTER);
 
         telemetry.addLine("D-pad right toggles SOTM after Start (default OFF)");
@@ -414,10 +419,21 @@ public class blueTeleop extends OpMode {
         Velocity motion = follower.velocity();
         SOTMMath.Solution shot = solveShot(robotPose, motion);
         boolean solutionOk = !sotmEnabled || (shot != null && shot.valid);
-        if (tracking != null) {
+        boolean disable = DISABLE_TURRET;
+        if (tracking != null && disable != turretDisabled) {
+            turretDisabled = disable;
+            requireFeedRelease = gamepad1.left_bumper || gamepad1.b;
+            bumperActiveUntilNs = feedStartNs = shootBoostStartNs = 0;
+            if (disable) {
+                tracking.stop();
+                turret.disablePwm();
+            }
+        }
+        if (tracking != null && !turretDisabled) {
             tracking.update(robotPose.x(), robotPose.y(), robotPose.heading(), shot);
         }
-        boolean targetReachable = tracking != null && tracking.isReachable();
+        // Only the explicit tuning override bypasses the geometry check.
+        boolean turretAllowsFeed = tracking != null && (turretDisabled || tracking.isReachable());
 
         /**
          * Intake Subsystem
@@ -471,7 +487,7 @@ public class blueTeleop extends OpMode {
         // Start the shooter boost when feeding actually begins.
         boolean boostActive = SHOOT_BOOST_ENABLED
                 && shootBumper
-                && solutionOk && targetReachable && feedStartNs != 0 && now >= feedStartNs
+                && solutionOk && turretAllowsFeed && feedStartNs != 0 && now >= feedStartNs
                 && shooterEnabled
                 && shooter.getTargetRpm() > 0.0;
 
@@ -494,8 +510,8 @@ public class blueTeleop extends OpMode {
 
         shooter.update(shooterEnabled, addedPower);
 
-        // Gate on reachable geometry and shooter speed. The turret moves open-loop.
-        boolean canFeed = solutionOk && !requireFeedRelease && targetReachable && shooterEnabled && shooter.isReady();
+        // Keep shooter readiness and feed interlocks active during manual aim.
+        boolean canFeed = solutionOk && !requireFeedRelease && turretAllowsFeed && shooterEnabled && shooter.isReady();
         boolean openStopper = canFeed && (shootBumper || bFeed);
         if (openStopper) {
             stopper.on();
@@ -519,7 +535,7 @@ public class blueTeleop extends OpMode {
         }
 
         // Purple means the flywheel is ready but the target is unreachable.
-        if (shooter.isReady() && !targetReachable) light.setPurple();
+        if (shooter.isReady() && !turretAllowsFeed) light.setPurple();
         else light.update(shooter);
 
         /**
@@ -528,7 +544,7 @@ public class blueTeleop extends OpMode {
         telemetry.addData("SOTM (D-pad right)", sotmEnabled ? "ON / " + sotmStatus : "OFF");
         if (requireFeedRelease) telemetry.addLine("Release LB and B before feeding");
         if (motion != null) telemetry.addData("Field vx / vy (in/s)", "%.2f / %.2f", motion.vx, motion.vy);
-        if (tracking != null) telemetry.addData("Real goal distance (in)", "%.2f", tracking.getDistanceInches());
+        if (tracking != null && !turretDisabled) telemetry.addData("Real goal distance (in)", "%.2f", tracking.getDistanceInches());
         if (shot != null && shot.valid) {
             telemetry.addData("Effective in / flight s / RPM", "%.2f / %.3f / %.0f",
                     shot.effectiveDistanceInches, shot.flightSeconds, shot.targetRpm);
@@ -536,6 +552,8 @@ public class blueTeleop extends OpMode {
         }
         if (tracking == null) {
             telemetry.addData("Turret disabled", turretStatus);
+        } else if (turretDisabled) {
+            telemetry.addData("Turret", "PWM OFF - manual aim");
         } else {
             telemetry.addData("Turret", "%s / %s", turret.getState(), tracking.getSelectedHalf());
             telemetry.addData("Turret requested / commanded (deg)", "%.1f / %.1f",
@@ -543,7 +561,7 @@ public class blueTeleop extends OpMode {
                     Math.toDegrees(turret.getTargetAngleRadians()));
             telemetry.addData("Turret servo command", "%.4f", turret.getCommandedPosition());
         }
-        telemetry.addData("Turret target reachable", targetReachable);
+        telemetry.addData("Turret allows feed", turretAllowsFeed);
         telemetry.addData("Intake actual / target RPM", "%.0f / %.0f",
                 intake.getIntakeRpm(), intake.getIntakeTargetRpm());
         telemetry.addData("Feed actual / target RPM", "%.0f / %.0f",
