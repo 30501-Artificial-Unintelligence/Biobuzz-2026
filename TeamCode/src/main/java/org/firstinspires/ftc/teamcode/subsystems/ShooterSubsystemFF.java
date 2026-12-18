@@ -8,7 +8,7 @@ import com.qualcomm.robotcore.util.Range;
 
 import com.bylazar.configurables.annotations.Configurable;
 
-/** Dual-motor, 1:1 shooter using only FTC SDK DcMotorEx. */
+/** Single-motor, 1:1 shooter using only FTC SDK DcMotorEx. */
 @Configurable
 public class ShooterSubsystemFF {
     public static double TICKS_PER_REV = 28.0; // Check your motor's encoder spec
@@ -24,7 +24,6 @@ public class ShooterSubsystemFF {
 
     private final DcMotorEx motor;
     private final DcMotorEx motorTwo;
-    private boolean useMotorTwoEncoder;
     public static double targetRpm = 3100.0;
     private double actualRpm = 0.0;
     private double power = 0.0;
@@ -51,26 +50,6 @@ public class ShooterSubsystemFF {
         motorTwo.setPower(0.0);
     }
 
-    /** Only switch feedback while stopped. Match OpModes retain motor_one by default. */
-    public void selectEncoder(boolean motorTwoSelected) {
-        if (useMotorTwoEncoder != motorTwoSelected) {
-            stop();
-            useMotorTwoEncoder = motorTwoSelected;
-        }
-    }
-
-    public double readEncoderRpm(boolean second) {
-        return (second ? motorTwo : motor).getVelocity() * 60.0 / TICKS_PER_REV;
-    }
-
-    /** Fixed low power for the bench test before allowing closed-loop control. */
-    public void probeEncoders() {
-        if (on) stop();
-        power = 0.15;
-        motor.setPower(power);
-        motorTwo.setPower(power);
-    }
-
     public void setTargetRpm(double rpm) {
         targetRpm = Range.clip(rpm, 0.0, MAX_RPM);
     }
@@ -93,7 +72,7 @@ public class ShooterSubsystemFF {
             return;
         }
 
-        actualRpm = readEncoderRpm(useMotorTwoEncoder);
+        actualRpm = motor.getVelocity() * 60.0 / TICKS_PER_REV; // 1:1 drive
         double error = targetRpm - actualRpm;
         long now = System.nanoTime();
         double dt = previousTimeNs == 0 ? 0.0 : (now - previousTimeNs) / 1e9;
