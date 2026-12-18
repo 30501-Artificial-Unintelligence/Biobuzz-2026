@@ -28,7 +28,9 @@ public class IntakeSubsystem_Motor {
         intakeMotor = hardwareMap.get(DcMotorEx.class, INTAKE_NAME);
         feedMotor = hardwareMap.get(DcMotorEx.class, FEED_NAME);
         configureMotor(intakeMotor);
+        intakeMotor.setDirection(DcMotorSimple.Direction.REVERSE);
         configureMotor(feedMotor);
+        feedMotor.setDirection(DcMotorSimple.Direction.REVERSE);
         off();
     }
 
