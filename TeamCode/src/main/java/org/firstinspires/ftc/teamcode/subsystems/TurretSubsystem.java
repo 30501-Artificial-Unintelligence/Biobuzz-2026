@@ -20,6 +20,7 @@ public final class TurretSubsystem {
     private State state = State.DISABLED;
     private double target = Double.NaN;
     private double position = Double.NaN;
+    private boolean pwmDisabled;
     private double appliedPreload = 0.010;
 
     public TurretSubsystem(HardwareMap hardwareMap) {
@@ -74,12 +75,24 @@ public final class TurretSubsystem {
         appliedPreload = getConfiguredPreload();
         double secondPosition = (reverseSecondServo ? 1.0 - position : position) + appliedPreload;
         servo2.setPosition(Math.max(0.0, Math.min(1.0, secondPosition)));
+        if (pwmDisabled) {
+            servo.setPwmEnable();
+            servo2.setPwmEnable();
+            pwmDisabled = false;
+        }
     }
 
     /** Stop issuing commands. The servos may still hold the last position. */
     public void stop() {
         state = State.DISABLED;
         target = Double.NaN;
+    }
+
+    /** Release both servo channels until the next position command. */
+    public void disablePwm() {
+        servo.setPwmDisable();
+        servo2.setPwmDisable();
+        pwmDisabled = true;
     }
 
     private double getConfiguredPreload() {
