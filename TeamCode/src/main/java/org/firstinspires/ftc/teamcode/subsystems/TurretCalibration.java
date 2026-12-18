@@ -26,6 +26,9 @@ public final class TurretCalibration {
     public static boolean REVERSE_SECOND_SERVO = false;
     public static double SERVO_CENTER = 0.5;
 
+    // Live Panels offset in normalized servo units, applied after direction reversal.
+    public static volatile double SERVO_PRELOAD = 0.010;
+
     // Encoder settings only affect the tuning OpMode.
     public static int ENCODER_SIGN = -1;
     // Negative selects the zero saved by Abs Encoder Test on this Control Hub.
