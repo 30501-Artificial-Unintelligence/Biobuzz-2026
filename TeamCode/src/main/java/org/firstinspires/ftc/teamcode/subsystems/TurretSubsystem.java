@@ -287,6 +287,32 @@ public final class TurretSubsystem {
         control(radians, now, tuning);
     }
 
+    /** Open-loop diagnostic only. Zero keeps neutral PWM active for braking measurements. */
+    public void characterizePower(double power) {
+        if (!sample(System.nanoTime())) return;
+        int sign = SERVO_SIGN;
+        if (!Double.isFinite(power) || Math.abs(power) > 0.20 || Math.abs(sign) != 1) {
+            fail("Invalid characterization power/sign");
+            return;
+        }
+        state = State.TRACKING;
+        drive(power * sign);
+    }
+
+    public double getSampledVoltage() { return lastValidVolts; }
+    public double getVelocityDegSec() { return velocity; }
+
+    /** Keep a prescribed, signed path for both 180 degree trials and their returns. */
+    public void characterizeStep(double goal, boolean profile, double vmax, double accel,
+                                 double kp, double kd, double kv) {
+        if (profile) {
+            trackProfile(goal, vmax, accel, kp, kd, kv, true);
+        } else {
+            long now = System.nanoTime();
+            if (sample(now)) control(goal, now, true, true);
+        }
+    }
+
     // Opt-in profile for fixed-angle moves in Abs Encoder Test only.
     private boolean profiling, boostUsed;
     private double profileMaxSpeed, profileAcceleration;
@@ -322,6 +348,11 @@ public final class TurretSubsystem {
 
     public void trackProfileForTuning(double goalDeg, double vmax, double accel,
                                       double kp, double kd, double kv) {
+        trackProfile(goalDeg, vmax, accel, kp, kd, kv, false);
+    }
+
+    private void trackProfile(double goalDeg, double vmax, double accel, double kp,
+                              double kd, double kv, boolean absolutePath) {
         long now = System.nanoTime();
         if (!sample(now)) return;
         double left = kS_LEFT, right = kS_RIGHT, tolerance = TOLERANCE_DEG;
@@ -335,12 +366,13 @@ public final class TurretSubsystem {
             return;
         }
         // Pick the nearest equivalent angle once, including across the encoder wrap.
-        if (!profiling || Math.abs(Math.IEEEremainder(goalDeg - profileGoal, 360)) > 1e-6) {
+        double goalChange = goalDeg - profileGoal;
+        if (!profiling || Math.abs(absolutePath ? goalChange : Math.IEEEremainder(goalChange, 360)) > 1e-6) {
             profileMaxSpeed = vmax;
             profileAcceleration = accel;
             boostUsed = false;
             profileStart = angle;
-            profileGoal = angle + Math.IEEEremainder(goalDeg - angle, 360);
+            profileGoal = absolutePath ? goalDeg : angle + Math.IEEEremainder(goalDeg - angle, 360);
             profileTime = filteredSpeed = stillTime = boostTime = 0;
             settledSince = watchStart = 0;
             motionWarning = "";
@@ -387,6 +419,11 @@ public final class TurretSubsystem {
     }
 
     private void control(double radians, long now, boolean tuning) {
+        double target = Math.toDegrees(Math.atan2(Math.sin(radians), Math.cos(radians)));
+        control(target, now, tuning, false);
+    }
+
+    private void control(double target, long now, boolean tuning, boolean absolutePath) {
         if (profiling) {
             profiling = false;
             error = Double.NaN;
@@ -402,9 +439,8 @@ public final class TurretSubsystem {
             return;
         }
         state = State.TRACKING;
-        double target = Math.toDegrees(Math.atan2(Math.sin(radians), Math.cos(radians)));
         double previous = error;
-        error = Math.IEEEremainder(target - angle, 360.0);
+        error = absolutePath ? target - angle : Math.IEEEremainder(target - angle, 360.0);
         if (Math.abs(error) <= tolerance) {
             motionWarning = "";
             integral = 0;
