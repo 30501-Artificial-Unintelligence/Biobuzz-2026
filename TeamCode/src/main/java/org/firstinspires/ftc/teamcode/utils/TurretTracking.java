@@ -92,7 +92,6 @@ public final class TurretTracking {
                 || !finite(robotHeadingRadians)) {
             // Do not keep reporting readiness for an old aim after invalid input.
             stop();
-            turret.observe();
             return;
         }
 
@@ -109,7 +108,7 @@ public final class TurretTracking {
         if (!finite(distanceInches) || distanceInches < 1e-6) {
             hasValidAim = false;
             requestedAngleRadians = Double.NaN;
-            turret.observe();
+            turret.stop();
             return;
         }
 
@@ -120,7 +119,7 @@ public final class TurretTracking {
                 : wrapRadians(Math.atan2(deltaY, deltaX) - wrapRadians(robotHeadingRadians));
         hasValidAim = true;
 
-        turret.setTargetAngleRadians(requestedAngleRadians);
+        turret.trackHomed(requestedAngleRadians);
     }
 
     /** True only after the measured turret has settled on the requested aim. */

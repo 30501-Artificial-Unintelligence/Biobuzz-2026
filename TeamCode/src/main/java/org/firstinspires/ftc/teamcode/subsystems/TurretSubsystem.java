@@ -1,6 +1,8 @@
 package org.firstinspires.ftc.teamcode.subsystems;
 
 import com.qualcomm.robotcore.hardware.AnalogInput;
+import com.qualcomm.robotcore.hardware.DigitalChannel;
+import com.qualcomm.robotcore.hardware.TouchSensor;
 import com.qualcomm.robotcore.hardware.CRServo;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.HardwareMap;
@@ -8,12 +10,19 @@ import com.qualcomm.robotcore.hardware.PwmControl;
 
 import static org.firstinspires.ftc.teamcode.subsystems.TurretCalibration.*;
 
-/** Sample once per loop, including when manually aiming. Start physically near forward. */
+/** Match tracking homes on the reed. Manual encoder calibration remains independent. */
 public final class TurretSubsystem {
-    public enum State { DISABLED, TRACKING, UNCALIBRATED, START_NEAR_FORWARD, FAULT }
+    public enum State { DISABLED, CLEARING, SEEKING, RETURNING, TRACKING, UNCALIBRATED, START_NEAR_FORWARD, FAULT }
 
     private final CRServo first, second;
     private final AnalogInput encoder;
+    private final TouchSensor touch;
+    private final DigitalChannel digital;
+    private boolean homed, searching, returning, armed, lastActive, invertAtStart;
+    private double offset, entry, previousAngle, searchStartAngle, edgeReference;
+    private long started, changed;
+    private int driveSign;
+    private static final long DEBOUNCE_NS = 25_000_000L;
     private final TurretCalibration calibration;
     private double zero, angle, error = Double.NaN, power;
     private double integral, velocity, dt, watchAngle;
@@ -28,6 +37,9 @@ public final class TurretSubsystem {
         first = map.get(CRServo.class, "turretServo");
         second = map.get(CRServo.class, "turretServo2");
         encoder = map.get(AnalogInput.class, ENCODER_NAME);
+        touch = map.tryGet(TouchSensor.class, "turretHome");
+        digital = touch == null ? map.tryGet(DigitalChannel.class, "turretHome") : null;
+        if (digital != null) digital.setMode(DigitalChannel.Mode.INPUT);
         calibration = new TurretCalibration(map);
         zero = calibration.centerVolts();
         first.setDirection(DcMotorSimple.Direction.FORWARD);
@@ -64,6 +76,13 @@ public final class TurretSubsystem {
 
     public void stop() {
         disablePwm();
+        if (searching) {
+            // A cancelled search has no absolute heading. Discard its temporary origin.
+            zero = calibration.centerVolts();
+            angle = velocity = offset = 0;
+            initialized = false;
+        }
+        searching = returning = homed = false;
         integral = 0;
         watchStart = settledSince = 0;
         error = Double.NaN;
@@ -81,6 +100,7 @@ public final class TurretSubsystem {
         stop();
         double volts = encoder.getVoltage();
         if (!calibration.saveForward(volts)) return false;
+        offset = 0;
         zero = volts;
         lastValidVolts = volts;
         initialized = false;
@@ -106,11 +126,11 @@ public final class TurretSubsystem {
                     lastValidVolts, volts));
         }
         lastValidVolts = volts;
-        double next = unwrapDegrees(volts, zero, sign, angle);
+        double next = unwrapDegrees(volts, zero, sign, angle - offset) + offset;
         if (!Double.isFinite(next)) return fail("Invalid encoder angle");
         if (!initialized) {
             // One voltage repeats every 227.37 deg. This check cannot detect a full shaft turn.
-            if (Math.abs(next) > 30) {
+            if (!searching && Math.abs(next) > 30) {
                 stop();
                 state = State.START_NEAR_FORWARD;
                 return false;
@@ -120,7 +140,7 @@ public final class TurretSubsystem {
             dt = velocity = 0;
         } else {
             dt = (now - lastSample) * 1e-9;
-            if (dt > 0.15 || sign != encoderSign) return fail("Lost turn reference. Recenter and restart");
+            if (dt > 0.15 || sign != encoderSign) return fail("Lost turn reference. Restart OpMode");
             velocity = dt > 0 ? (next - angle) / dt : 0;
         }
         angle = next;
@@ -134,10 +154,105 @@ public final class TurretSubsystem {
         sample(System.nanoTime());
     }
 
+    public boolean hasHomeSwitch() { return touch != null || digital != null; }
+
+    public boolean homeActive() {
+        return hasHomeSwitch() && ((touch != null ? touch.isPressed() : !digital.getState()) != INVERT_HOME_SWITCH);
+    }
+
+    /** Nonblocking match entry point. Call once per loop. stop() requires a fresh home. */
+    public void trackHomed(double radians) {
+        long now = System.nanoTime();
+        if (state == State.FAULT) return;
+        if (!Double.isFinite(radians)) { stop(); return; }
+        if (!homed && !returning) {
+            seekReference(now);
+            return;
+        }
+        if (!sample(now)) return;
+        if (returning) {
+            if (now - started > 6_000_000_000L) { fail("Forward return timed out"); return; }
+            control(0, now);
+            if (state == State.FAULT) return;
+            if (isAligned()) {
+                returning = false;
+                homed = true;
+                settledSince = 0; // Require a fresh settle at the actual match target.
+            }
+            state = State.RETURNING;
+            return;
+        }
+        control(radians, now);
+    }
+
+    private void seekReference(long now) {
+        if (!hasHomeSwitch()) { fail("Missing digital turretHome"); return; }
+        double speed = Math.min(MAX_POWER, HOME_POWER);
+        if (!(speed > 0 && speed <= 0.25 && MAX_POWER <= 1
+                && (SERVO_SIGN == 1 || SERVO_SIGN == -1) && Double.isFinite(HOME_CCW_ENTRY_DEG))) {
+            fail("Check home power, angle and signs");
+            return;
+        }
+        boolean active = homeActive();
+        if (!searching) {
+            stop();
+            searching = true;
+            initialized = armed = false;
+            driveSign = SERVO_SIGN;
+            invertAtStart = INVERT_HOME_SWITCH;
+            edgeReference = HOME_CCW_ENTRY_DEG;
+            // Choose an arbitrary voltage origin. Absolute heading comes from the reed.
+            zero = ENCODER_MIN_VOLTS;
+            angle = offset = velocity = 0;
+            started = changed = now;
+            lastActive = active;
+            if (!sample(now)) return;
+            previousAngle = searchStartAngle = angle;
+        } else if (!sample(now)) return;
+        if (driveSign != SERVO_SIGN || invertAtStart != INVERT_HOME_SWITCH) {
+            fail("Homing settings changed. Restart");
+            return;
+        }
+        if (now - started > 20_000_000_000L || angle - searchStartAngle > 380) {
+            fail("Home switch not found");
+            return;
+        }
+        if (!armed && angle - searchStartAngle > 20) { fail("Home switch stuck active"); return; }
+        if (active != lastActive) {
+            changed = now;
+            lastActive = active;
+            if (active) entry = (angle + previousAngle) / 2;
+        }
+        previousAngle = angle;
+        boolean stable = now - changed >= DEBOUNCE_NS;
+        if (!armed && !active && stable) armed = true;
+        state = armed ? State.SEEKING : State.CLEARING;
+        // If already inside, clear CCW and continue to the next CCW entry.
+        // Stop while confirming contact so a narrow pulse isn't driven through.
+        if (armed && active && stable) {
+            offset = edgeReference - entry;
+            angle += offset;
+            searching = false;
+            returning = true;
+            started = now;
+            watchStart = 0;
+            state = State.RETURNING;
+            drive(0);
+            return;
+        }
+        boolean move = armed ? !active : active && stable;
+        guardedDrive(move ? speed : 0, driveSign, now);
+    }
+
+    /** Manual encoder test only. Uses the saved forward voltage without seeking the switch. */
     public void setTargetAngleRadians(double radians) {
         long now = System.nanoTime();
         if (!sample(now)) return;
         if (!Double.isFinite(radians)) { stop(); return; }
+        control(radians, now);
+    }
+
+    private void control(double radians, long now) {
         double p = kP, i = kI, d = kD, left = kS_LEFT, right = kS_RIGHT;
         double limit = MAX_POWER, tolerance = TOLERANCE_DEG;
         int sign = SERVO_SIGN;
@@ -173,6 +288,10 @@ public final class TurretSubsystem {
         else if (effort != 0) effort += effort > 0 ? left : -right;
         if (!Double.isFinite(effort)) { fail("Invalid PID output"); return; }
         double command = Math.max(-limit, Math.min(limit, effort));
+        guardedDrive(command, sign, now);
+    }
+
+    private void guardedDrive(double command, int sign, long now) {
         int direction = command > 0 ? 1 : -1;
         if (command == 0) watchStart = 0;
         else if (watchStart == 0 || direction != watchDirection) {
@@ -196,7 +315,7 @@ public final class TurretSubsystem {
 
     public State getState() { return state; }
     public String getFault() { return fault; }
-    public double getAngleDegrees() { return initialized ? angle : Double.NaN; }
+    public double getAngleDegrees() { return initialized && !searching ? angle : Double.NaN; }
     public double getErrorDegrees() { return error; }
     public double getPower() { return power; }
     public double getVoltage() { return encoder.getVoltage(); }

@@ -20,6 +20,10 @@ public final class TurretCalibration {
     // Positive turret angle is left (CCW viewed from above).
     public static volatile int ENCODER_SIGN = -1;
     public static volatile int SERVO_SIGN = 1;
+    // Measured CCW inactive -> active edge. The two-pass mean (-72.41) is not this edge.
+    public static volatile double HOME_CCW_ENTRY_DEG = -72.50;
+    public static volatile double HOME_POWER = 0.12;
+    public static volatile boolean INVERT_HOME_SWITCH = false;
     // Power per degree, per degree-second, and per degree/second.
     public static volatile double kP = 0.012;
     public static volatile double kI = 0.0;

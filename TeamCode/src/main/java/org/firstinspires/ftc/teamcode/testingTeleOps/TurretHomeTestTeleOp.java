@@ -3,18 +3,13 @@ package org.firstinspires.ftc.teamcode.testingTeleOps;
 import com.bylazar.configurables.annotations.Configurable;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
-import com.qualcomm.robotcore.hardware.DigitalChannel;
-import com.qualcomm.robotcore.hardware.TouchSensor;
+import org.firstinspires.ftc.teamcode.subsystems.TurretCalibration;
 import org.firstinspires.ftc.teamcode.subsystems.TurretSubsystem;
 
-/** Passive, bidirectional reed-window measurement in unwrapped turret degrees. */
+/** Passive reed measurement, with hold-to-run automatic homing on X. */
 @Configurable
 @TeleOp(name = "Turret Home Test", group = "Test")
 public class TurretHomeTestTeleOp extends OpMode {
-    public static String SENSOR_NAME = "turretHome";
-    public static volatile boolean INVERT_SWITCH = false;
-    private TouchSensor touch;
-    private DigitalChannel digital;
     private TurretSubsystem turret;
     private final Tracker tracker = new Tracker();
     private boolean inverted, previousA;
@@ -24,36 +19,37 @@ public class TurretHomeTestTeleOp extends OpMode {
     @Override
     public void init() {
         turret = new TurretSubsystem(hardwareMap);
-        touch = hardwareMap.tryGet(TouchSensor.class, SENSOR_NAME);
-        if (touch == null) {
-            digital = hardwareMap.tryGet(DigitalChannel.class, SENSOR_NAME);
-            if (digital != null) digital.setMode(DigitalChannel.Mode.INPUT);
-        }
-    }
-
-    private boolean readSwitch() {
-        return touch != null ? touch.isPressed() : !digital.getState();
     }
 
     @Override
     public void init_loop() {
-        telemetry.addLine("PWM off. Start facing forward. Calibrate in Abs Encoder Test first.");
-        if (digital == null && touch == null) missingSwitch();
-        else telemetry.addData("Home active", readSwitch() != INVERT_SWITCH);
+        telemetry.addLine("PWM off. After Start, hold X to home CCW. Release to stop.");
+        if (!turret.hasHomeSwitch()) missingSwitch();
+        else telemetry.addData("Home active", turret.homeActive());
     }
 
     private void missingSwitch() {
-        telemetry.addData("Check DIGITAL port", "%s must be a touch sensor or digital input", SENSOR_NAME);
+        telemetry.addData("Check DIGITAL port", "turretHome must be a touch sensor or digital input");
     }
 
     @Override
     public void loop() {
-        turret.observe();
-        if (digital == null && touch == null) {
+        if (!turret.hasHomeSwitch()) {
             missingSwitch();
             return;
         }
-        boolean invert = INVERT_SWITCH;
+        if (gamepad1.x) {
+            tracker.clear();
+            turret.trackHomed(0);
+            telemetry.addLine("Release X to stop. Keep turret clear.");
+            telemetry.addData("Auto home", "%s %s", turret.getState(), turret.getFault());
+            telemetry.addData("Home active / power", "%b / %.3f", turret.homeActive(), turret.getPower());
+            telemetry.addData("Angle / error deg", "%.2f / %.2f", turret.getAngleDegrees(), turret.getErrorDegrees());
+            telemetry.addData("Forward settled", turret.isAligned());
+            return;
+        }
+        turret.observe();
+        boolean invert = TurretCalibration.INVERT_HOME_SWITCH;
         if ((gamepad1.a && !previousA) || invert != inverted) {
             tracker.clear();
             minVolts = Double.POSITIVE_INFINITY;
@@ -68,7 +64,7 @@ public class TurretHomeTestTeleOp extends OpMode {
         telemetry.addData("Live V / min / max", "%.4f / %.4f / %.4f", volts, minVolts, maxVolts);
         inverted = invert;
         previousA = gamepad1.a;
-        boolean active = readSwitch() != invert;
+        boolean active = turret.homeActive();
         double angle = turret.getAngleDegrees();
         telemetry.addData("Home active / turret deg", "%b / %.2f", active, angle);
         if (turret.getState() == TurretSubsystem.State.FAULT || !Double.isFinite(angle)) {
@@ -76,7 +72,7 @@ public class TurretHomeTestTeleOp extends OpMode {
             telemetry.addData("Encoder", "%s %s", turret.getState(), turret.getFault());
             telemetry.addLine(turret.getState() == TurretSubsystem.State.FAULT
                     ? "PWM off. Raw volts still live. Restart facing forward."
-                    : "Check zero in Abs Encoder Test. Restart facing forward.");
+                    : "Hold X to home, or start facing forward after Abs Encoder Test.");
             return;
         }
         tracker.sample(active, angle, System.nanoTime());
@@ -158,7 +154,7 @@ public class TurretHomeTestTeleOp extends OpMode {
                         || high > Math.max(enter, edge) + 0.3) {
                     status = "Incomplete pass. Repeat slowly without reversing inside";
                 } else if (band.width >= 180) {
-                    status = "Wide window. Check INVERT_SWITCH and repeat";
+                    status = "Wide window. Check INVERT_HOME_SWITCH and repeat";
                 } else {
                     if (edge > enter) left = band;
                     else right = band;

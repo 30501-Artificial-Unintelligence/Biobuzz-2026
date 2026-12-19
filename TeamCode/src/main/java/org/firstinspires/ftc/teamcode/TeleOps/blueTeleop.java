@@ -218,7 +218,7 @@ public class blueTeleop extends OpMode {
 
         visionAim.setAlliance(isBlue);
         telemetry.addData("Disable turret", DISABLE_TURRET);
-        telemetry.addLine("CR turret: start physically forward. Zero in Abs Encoder Test.");
+        telemetry.addLine("Enabling turret starts CCW homing. Keep rotation clear.");
 
         telemetry.addLine("D-pad right toggles SOTM after Start (default OFF)");
         telemetry.addLine(autoLabel);
@@ -430,7 +430,7 @@ public class blueTeleop extends OpMode {
         if (tracking != null && !turretDisabled) {
             tracking.update(robotPose.x(), robotPose.y(), robotPose.heading(), shot);
         }
-        if (tracking != null && turretDisabled) turret.observe();
+
         // Only the explicit tuning override bypasses measured turret alignment.
         boolean turretAllowsFeed = tracking != null && (turretDisabled || tracking.isAligned());
 

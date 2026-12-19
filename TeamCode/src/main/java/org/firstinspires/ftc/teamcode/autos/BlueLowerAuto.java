@@ -116,7 +116,7 @@ public class BlueLowerAuto extends OpMode {
 
     @Override
     public void loop() {
-        turret.setTargetAngleRadians(0.0);
+        turret.trackHomed(0.0);
         telemetry.addData("Turret", "%s %.1f deg %s", turret.getState(), turret.getAngleDegrees(), turret.getFault());
         follower.update();
         shooter.update(true);
