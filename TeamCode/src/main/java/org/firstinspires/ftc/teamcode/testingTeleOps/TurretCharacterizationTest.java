@@ -37,7 +37,7 @@ public class TurretCharacterizationTest extends OpMode {
     private VoltageSensor battery;
     private BufferedWriter csv;
     private File file;
-    private boolean running, wasX, wasA, wasB, wasLeft, wasRight, wasY, profile;
+    private boolean running, wasX, wasA, wasB, wasLeft, wasRight, wasY, profile, adaptive;
     private int index, attempt, level, signAtStart;
     private long startNs, phaseNs, stableNs;
     private double zero, stepOrigin, phaseAngle, restAngle, peak, speed, volts, midAngle;
@@ -56,7 +56,7 @@ public class TurretCharacterizationTest extends OpMode {
             csv.write("time_ms,attempt,mode,trial,rep,direction,phase,phase_ms,target_deg,actual_deg,"
                     + "velocity_deg_s,power,voltage,error_deg,encoder_v,zero_v,request,profile,"
                     + "reference_deg,reference_deg_s,kp,ki,kd,kv,ks_left,ks_right,max_power,"
-                    + "max_deg_s,accel_deg_s2,servo_sign,encoder_sign,tolerance_deg,raw_v,rejected,reject_count,filtered_deg_s,trim_count,trim_ms,trim_deg,pulse_ms,applied_ms,event\n");
+                    + "max_deg_s,accel_deg_s2,servo_sign,encoder_sign,tolerance_deg,raw_v,rejected,reject_count,filtered_deg_s,trim_count,trim_ms,trim_deg,pulse_ms,applied_ms,adaptive_trim,trim_requested_ms,trim_applied_ms,trim_active,event\n");
             csv.flush();
         } catch (IOException e) { logError(e); }
         telemetry.addLine(status);
@@ -120,6 +120,10 @@ public class TurretCharacterizationTest extends OpMode {
         if (!result.isEmpty()) telemetry.addLine(result);
         telemetry.addData("Rejected samples / trims", "%d / %d", turret.getRejectedSamples(),
                 profile ? turret.getTrimCount() : 0);
+        if (running && adaptive) {
+            telemetry.addData("Adaptive trim requested / applied ms", "%d / %.1f",
+                    turret.getTrimRequestedMs(), turret.getTrimAppliedMs());
+        }
         telemetry.addData("CSV", csv == null ? "LOG UNAVAILABLE" : file.getName());
     }
 
@@ -129,6 +133,8 @@ public class TurretCharacterizationTest extends OpMode {
         if (!Double.isFinite(turret.getAngleDegrees())) { status = "Release X and face forward. A saves zero."; return; }
         if (attempt == 0) startNs = now;
         profile = mode == Mode.STEP && USE_PROFILE;
+        adaptive = profile && PROFILE_ADAPTIVE_TRIM;
+        turret.setAdaptiveTrim(adaptive);
         vmax = PROFILE_MAX_DEG_S; accel = PROFILE_ACCEL_DEG_S2;
         kp = PROFILE_KP; kd = PROFILE_KD; kv = PROFILE_KV;
         leftKs = PROFILE_KS_LEFT; rightKs = PROFILE_KS_RIGHT;
@@ -321,8 +327,10 @@ public class TurretCharacterizationTest extends OpMode {
                 + "," + (profile ? (phase == Phase.STEP ? tolerance : PARK_TOLERANCE_DEG) : TOLERANCE_DEG) + "," + turret.getRawSampleVolts()
                 + "," + turret.isSampleRejected() + "," + turret.getRejectedSamples()
                 + "," + turret.getFilteredSpeed() + "," + (profile ? turret.getTrimCount() : 0)
-                + "," + trimMs + "," + trimDeg + "," + (mode == Mode.PULSE ? pulseMs() : 0)
-                + "," + appliedMs + "," + event + "\n");
+                + "," + (adaptive ? turret.getTrimRequestedMs() : trimMs) + "," + trimDeg + "," + (mode == Mode.PULSE ? pulseMs() : 0)
+                + "," + appliedMs + "," + adaptive + "," + (adaptive ? turret.getTrimRequestedMs() : 0)
+                + "," + (adaptive ? turret.getTrimAppliedMs() : Double.NaN)
+                + "," + (adaptive && turret.isTrimActive()) + "," + event + "\n");
     }
 
     private void finish(String event) throws IOException {
