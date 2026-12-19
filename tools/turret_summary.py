@@ -84,6 +84,17 @@ def step_metrics(rows, direction):
                 crossings=crossings, peak_deg_s=max(abs(number(r, "velocity_deg_s")) for r in rows))
 
 
+def pulse_metrics(phases, direction):
+    # Median stationary endpoints reject isolated glitches at the encoder wrap.
+    rest, coast = phases["REST"], phases["COAST"]
+    def endpoint(rows):
+        return statistics.median(angle(r) for r in rows if time(r) >= time(rows[-1]) - 150)
+    start = endpoint(rest)
+    delta = endpoint(coast) - start
+    return dict(applied_ms=number(coast[0], "applied_ms"), pulse_delta_deg=delta,
+                travel_along_command_deg=direction * delta)
+
+
 def summarize(rows):
     first = rows[0]
     result = {k: first[k] for k in ("attempt", "mode", "trial", "rep", "direction", "profile")}
@@ -106,10 +117,20 @@ def summarize(rows):
             result["first_slow"] = slow
             if slow < result["breakaway"]:
                 result["last_sustained"] = slow + 0.005
+    if first["mode"] == "PULSE":
+        result["pulse_ms"] = first["pulse_ms"]
+        if result["status"] == "COMPLETE" and all(k in phases for k in ("REST", "RUN", "COAST")):
+            result.update(pulse_metrics(phases, direction))
+        return result
     if "RUN" in phases and "COAST" in phases:
         result.update(velocity_metrics(phases["RUN"], phases["COAST"], direction))
     if "STEP" in phases:
         result.update(step_metrics(phases["STEP"], direction))
+        # Reporting thresholds only. Keep the original settling test.
+        if "step_result" in result:
+            error = abs(number(phases["STEP"][-1], "error_deg"))
+            for bound in (2, 2.5, 3):
+                result["end_within_%s_deg" % bound] = int(error <= bound)
     return result
 
 
