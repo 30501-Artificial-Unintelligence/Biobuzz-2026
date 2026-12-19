@@ -111,23 +111,47 @@ public final class TurretSubsystem {
     }
 
     private boolean sample(long now) {
-        if (state == State.FAULT) return false;
+        return state != State.FAULT && readEncoder(now);
+    }
+
+    /** Abs Encoder Test only. Keep counting turns with PWM off until the driver acknowledges. */
+    public void observeTestFault(boolean acknowledge) {
+        if (state != State.FAULT) return;
+        disablePwm();
+        if (!initialized) {
+            // A gap or bad signal makes the shaft turn ambiguous. Require physical forward.
+            if (!acknowledge) return;
+            angle = offset = velocity = 0;
+            state = State.DISABLED;
+            fault = "";
+        }
+        if (!readEncoder(System.nanoTime()) || !acknowledge) return;
+        state = State.DISABLED;
+        fault = "";
+    }
+
+    private boolean encoderFault(String reason) {
+        initialized = false;
+        return fail(reason);
+    }
+
+    private boolean readEncoder(long now) {
         if (!validVoltage(zero)) {
             stop();
             state = State.UNCALIBRATED;
             return false;
         }
         int sign = ENCODER_SIGN;
-        if (sign != 1 && sign != -1) return fail("ENCODER_SIGN must be +1 or -1");
+        if (sign != 1 && sign != -1) return encoderFault("ENCODER_SIGN must be +1 or -1");
         double volts = encoder.getVoltage();
         if (!validVoltage(volts)) {
             // Keep the exact failed sample even if the signal recovers before telemetry.
-            return fail(String.format(java.util.Locale.US, "Encoder V before / fault: %.4f / %.4f",
+            return encoderFault(String.format(java.util.Locale.US, "Encoder V before / fault: %.4f / %.4f",
                     lastValidVolts, volts));
         }
         lastValidVolts = volts;
         double next = unwrapDegrees(volts, zero, sign, angle - offset) + offset;
-        if (!Double.isFinite(next)) return fail("Invalid encoder angle");
+        if (!Double.isFinite(next)) return encoderFault("Invalid encoder angle");
         if (!initialized) {
             // One voltage repeats every 227.37 deg. This check cannot detect a full shaft turn.
             if (!searching && Math.abs(next) > 30) {
@@ -140,7 +164,7 @@ public final class TurretSubsystem {
             dt = velocity = 0;
         } else {
             dt = (now - lastSample) * 1e-9;
-            if (dt > 0.15 || sign != encoderSign) return fail("Lost turn reference. Restart OpMode");
+            if (dt > 0.15 || sign != encoderSign) return encoderFault("Lost turn reference");
             velocity = dt > 0 ? (next - angle) / dt : 0;
         }
         angle = next;
