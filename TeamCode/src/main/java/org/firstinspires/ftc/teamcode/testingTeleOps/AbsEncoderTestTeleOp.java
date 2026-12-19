@@ -9,6 +9,12 @@ import org.firstinspires.ftc.teamcode.subsystems.TurretSubsystem;
 @TeleOp(name = "Abs Encoder Test", group = "Test")
 public class AbsEncoderTestTeleOp extends OpMode {
     public static volatile double TARGET_DEG = 10.0;
+    public static volatile boolean USE_PROFILE = false;
+    public static volatile double PROFILE_MAX_DEG_S = 90;
+    public static volatile double PROFILE_ACCEL_DEG_S2 = 300;
+    public static volatile double PROFILE_KP = 0.005;
+    public static volatile double PROFILE_KD = 0.0004;
+    public static volatile double PROFILE_KV = 0.0006;
     private TurretSubsystem turret;
     private boolean previousA, previousB;
     private String message = "Align physically forward, tap A with X released.";
@@ -27,6 +33,9 @@ public class AbsEncoderTestTeleOp extends OpMode {
             boolean reset = !gamepad1.x && gamepad1.b && !previousB;
             turret.observeTestFault(reset);
             if (reset) message = "Saved forward unchanged.";
+        } else if (gamepad1.x && USE_PROFILE) {
+            turret.trackProfileForTuning(TARGET_DEG, PROFILE_MAX_DEG_S, PROFILE_ACCEL_DEG_S2,
+                    PROFILE_KP, PROFILE_KD, PROFILE_KV);
         } else if (gamepad1.x) {
             turret.trackForTuning(Math.toRadians(TARGET_DEG));
         } else {
@@ -46,7 +55,13 @@ public class AbsEncoderTestTeleOp extends OpMode {
         } else {
             telemetry.addLine(message);
         }
-        telemetry.addLine("Hold X for PID. Release to stop. Positive angles are left.");
+        telemetry.addLine(USE_PROFILE ? "PROFILE: hold X to run, release to stop."
+                : "Hold X for PID. Release to stop. Positive angles are left.");
+        if (USE_PROFILE && turret.getState() == TurretSubsystem.State.TRACKING) {
+            telemetry.addData("Profile deg / deg/s", "%.2f / %.1f",
+                    turret.getReferenceDegrees(), turret.getReferenceSpeed());
+            telemetry.addData("Measured deg/s", "%.1f", turret.getFilteredSpeed());
+        }
         telemetry.addData("Encoder V / zero", "%.3f / %.3f", turret.getVoltage(), turret.getZero());
         telemetry.addData("Target / actual deg", "%.2f / %.2f", TARGET_DEG, turret.getAngleDegrees());
         telemetry.addData("Error deg / power", "%.2f / %.3f", turret.getErrorDegrees(), turret.getPower());
