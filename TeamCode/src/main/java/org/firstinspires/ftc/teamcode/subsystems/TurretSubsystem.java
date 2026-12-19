@@ -85,6 +85,7 @@ public final class TurretSubsystem {
 
     public void stop() {
         disablePwm();
+        trimActive = false;
         if (searching) {
             // A cancelled search has no absolute heading. Discard its temporary origin.
             zero = calibration.centerVolts();
@@ -347,6 +348,37 @@ public final class TurretSubsystem {
     private double trimSeconds = 0.035, trimRange = 5;
     private int trimCount;
     private double retryDelay;
+    private boolean adaptiveTrim, trimActive;
+    private long trimStartNs, neutralUntilNs;
+    private int trimRequestedMs;
+    private double trimPower, trimAppliedMs = Double.NaN;
+
+    public void setAdaptiveTrim(boolean enabled) { adaptiveTrim = enabled; }
+    public int getTrimRequestedMs() { return trimRequestedMs; }
+    public double getTrimAppliedMs() { return trimAppliedMs; }
+    public boolean isTrimActive() { return trimActive; }
+
+    // Nominal durations from PULSE, which also checks elapsed time on the next loop.
+    // Positive error is CCW. Never add measured loop overhead to these durations.
+    static int correctionMs(double degrees) {
+        double magnitude = Math.abs(degrees);
+        if (magnitude <= 2) return degrees > 0 ? 50 : 60;
+        if (magnitude <= 3) return degrees > 0 ? 60 : 70;
+        if (magnitude <= 4) return 70;
+        if (magnitude <= 5) return 80;
+        return 90;
+    }
+
+    private void endTrim() {
+        drive(0);
+        long edge = System.nanoTime();
+        trimAppliedMs = (edge - trimStartNs) * 1e-6;
+        trimActive = false;
+        neutralUntilNs = edge + 300_000_000L;
+        stillTime = boostTime = 0;
+        watchStart = settledSince = 0;
+    }
+
     public int getTrimCount() { return trimCount; }
 
     /** Instance-local test parameters. Never write to match calibration. */
@@ -398,7 +430,11 @@ public final class TurretSubsystem {
     private void trackProfile(double goalDeg, double vmax, double accel, double kp,
                               double kd, double kv, boolean absolutePath) {
         long now = System.nanoTime();
-        if (!sample(now)) return;
+        if (!sample(now)) {
+            // Never stretch a pulse through a rejected sample or re-enable a faulted port.
+            if (trimActive && state == State.TRACKING) endTrim();
+            return;
+        }
         double left = testLeft, right = testRight, tolerance = testTolerance;
         double limit = Math.min(MAX_POWER, testLimit);
         int sign = SERVO_SIGN;
@@ -417,6 +453,10 @@ public final class TurretSubsystem {
             profileMaxSpeed = vmax;
             profileAcceleration = accel;
             startAssisted = false;
+            trimActive = false;
+            trimRequestedMs = 0;
+            trimAppliedMs = Double.NaN;
+            neutralUntilNs = 0;
             trimCount = 0;
             profileStart = angle;
             profileGoal = absolutePath ? goalDeg : angle + Math.IEEEremainder(goalDeg - angle, 360);
@@ -433,6 +473,20 @@ public final class TurretSubsystem {
         error = profileGoal - angle;
         boolean slow = Math.abs(filteredSpeed) < 5;
         retryDelay = Math.max(0, retryDelay - dt);
+        if (trimActive) {
+            // Latch the pulse while moving. Stop early on arrival, reversal or a limit change.
+            if (!adaptiveTrim || Math.abs(error) <= tolerance || error * trimPower <= 0
+                    || Math.abs(trimPower) > limit || now - trimStartNs >= trimRequestedMs * 1_000_000L) {
+                endTrim();
+            } else {
+                guardedDrive(trimPower, sign, now, true);
+            }
+            return;
+        }
+        if (neutralUntilNs != 0 && now < neutralUntilNs) {
+            guardedDrive(0, sign, now, true);
+            return;
+        }
         if (Math.abs(error) <= tolerance) {
             stillTime = boostTime = 0;
             if (!slow || reference != profileGoal) settledSince = 0;
@@ -446,13 +500,32 @@ public final class TurretSubsystem {
         // A continuous kS on every reversal made the turret hunt. Only assist
         // motion from rest. Let each correction coast before considering another.
         boolean trim = Math.abs(error) <= trimRange;
+        if (adaptiveTrim && trim && slow && reference == profileGoal) {
+            // Replicate the open-loop test from rest. Keep PID out of the pulse and coast.
+            boostTime = 0;
+            stillTime += dt;
+            if (stillTime >= 0.12 && trimCount < 3) {
+                trimPower = error > 0 ? Math.min(limit, left) : -Math.min(limit, right);
+                if (trimPower != 0) {
+                    trimRequestedMs = correctionMs(error);
+                    trimAppliedMs = Double.NaN;
+                    guardedDrive(trimPower, sign, now, true);
+                    trimStartNs = System.nanoTime();
+                    trimActive = true;
+                    trimCount++;
+                    return;
+                }
+            }
+            guardedDrive(0, sign, now, true);
+            return;
+        }
         if (Math.abs(filteredSpeed) > 12) startAssisted = false;
         if (!slow || effort * error <= 0) {
             stillTime = boostTime = 0;
         } else if (boostTime <= 0) {
             stillTime += dt;
             if (stillTime >= 0.12 && retryDelay <= 0) {
-                if (trim && trimSeconds > 0 && trimCount < 3) {
+                if (trim && !adaptiveTrim && trimSeconds > 0 && trimCount < 3) {
                     boostTime = trimSeconds;
                     trimCount++;
                 } else if (!trim && !startAssisted) {
@@ -478,6 +551,7 @@ public final class TurretSubsystem {
 
     private void control(double target, long now, boolean tuning, boolean absolutePath) {
         if (profiling) {
+            trimActive = false;
             profiling = false;
             error = Double.NaN;
             settledSince = watchStart = 0;
