@@ -28,7 +28,7 @@ public class AbsEncoderTestTeleOp extends OpMode {
             turret.observeTestFault(reset);
             if (reset) message = "Saved forward unchanged.";
         } else if (gamepad1.x) {
-            turret.setTargetAngleRadians(Math.toRadians(TARGET_DEG));
+            turret.trackForTuning(Math.toRadians(TARGET_DEG));
         } else {
             if (gamepad1.a && !previousA) {
                 message = turret.saveForward() ? "Forward saved on Hub" : "Invalid encoder voltage";
@@ -51,6 +51,9 @@ public class AbsEncoderTestTeleOp extends OpMode {
         telemetry.addData("Target / actual deg", "%.2f / %.2f", TARGET_DEG, turret.getAngleDegrees());
         telemetry.addData("Error deg / power", "%.2f / %.3f", turret.getErrorDegrees(), turret.getPower());
         telemetry.addData("State", "%s %s", turret.getState(), turret.getFault());
+        if (!turret.getMotionWarning().isEmpty()) {
+            telemetry.addData("WARNING - release X to stop", turret.getMotionWarning());
+        }
         telemetry.addData("Aligned", turret.isAligned());
     }
 
