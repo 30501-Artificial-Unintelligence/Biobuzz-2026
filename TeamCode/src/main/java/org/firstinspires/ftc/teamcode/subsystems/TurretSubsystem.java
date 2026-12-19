@@ -139,9 +139,12 @@ public final class TurretSubsystem {
         return hasHomeSwitch() && ((touch != null ? touch.isPressed() : !digital.getState()) != inverted);
     }
 
-    private void guarded(double u, long now, boolean allowStall) {
+    private void guarded(double u, long now, boolean openLoopTest) {
         if (!Double.isFinite(u) || Math.abs(u) > .25) { fail("Invalid turret power"); return; }
         int direction = u > 0 ? 1 : -1;
+        // Below breakaway, zero speed is a valid measurement. Start a fresh
+        // progress interval on reaching the test ceiling, excluding the ramp.
+        boolean reachedPeak = openLoopTest && Math.abs(u) >= .15 && Math.abs(power) < .15;
         if (u == 0) watchStart = 0;
         else if (watchStart == 0 || direction != watchDirection) {
             watchStart = now;
@@ -150,8 +153,11 @@ public final class TurretSubsystem {
         } else if ((angle-watchAngle)*direction < -5) {
             fail("Wrong direction. Check signs");
             return;
+        } else if (reachedPeak) {
+            watchStart = now;
+            watchAngle = angle;
         } else if (now-watchStart >= 750_000_000L) {
-            if ((angle-watchAngle)*direction < .5 && Math.abs(u) >= (allowStall ? .12 : .05)) {
+            if ((angle-watchAngle)*direction < .5 && Math.abs(u) >= (openLoopTest ? .15 : .05)) {
                 fail("No encoder progress");
                 return;
             }

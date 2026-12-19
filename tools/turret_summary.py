@@ -31,8 +31,11 @@ def summarize(path):
                 delta = float(block[-1]["angle_deg"]) - float(block[0]["angle_deg"])
                 if span >= .15 and direction*delta >= .5:
                     moving.append((index, abs(float(block[0]["open_loop"]))))
-            up = [u for i, u in moving if i < 30]
-            down = [u for i, u in moving if 30 <= i < 60]
+            # Support both the original 0.5 s peak and the new 1 s peak.
+            peak = [i for i, block in plateaus.items() if abs(float(block[0]["open_loop"])) >= .1499]
+            split = (min(peak) + max(peak) + 1) // 2 if peak else 30
+            up = [u for i, u in moving if i < split]
+            down = [u for i, u in moving if i >= split and u > 0]
             print("  %s first rising / last falling power" % ("CCW" if leg == 0 else "CW"),
                   round(up[0], 3) if up else "none", round(down[-1], 3) if down else "none")
         elif mode == "VELOCITY":

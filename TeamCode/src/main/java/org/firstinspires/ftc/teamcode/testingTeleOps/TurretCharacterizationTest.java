@@ -96,11 +96,11 @@ public class TurretCharacterizationTest extends OpMode {
                 request = setting;
                 break;
             case FRICTION:
-                // Per direction, 30 rising and 30 falling plateaus plus a neutral dwell.
-                duration = 15.75;
+                // 29 rising steps, 1 s at peak, 29 falling steps and 0.75 s neutral.
+                duration = 16.25;
                 count = 2;
                 int n = (int)(elapsed/.25);
-                request = (leg == 0 ? 1 : -1)*.005*Math.max(0,Math.min(n+1,60-n));
+                request = (leg == 0 ? 1 : -1)*.005*Math.max(0,Math.min(30,Math.min(n+1,62-n)));
                 break;
             case VELOCITY:
                 duration = 2;
@@ -160,6 +160,8 @@ public class TurretCharacterizationTest extends OpMode {
         telemetry.addData("Expected ticks per turret turn",360/Math.abs(degreesPerTick()));
         telemetry.addData("Angle / deg per s / power","%.2f / %.2f / %.3f",
                 turret.getAngleDegrees(),turret.getVelocity(),turret.getPower());
+        if (mode == Mode.FRICTION) telemetry.addLine("32.5 s sweep. Progress checked at 0.15.");
+        if (!turret.getFault().isEmpty()) telemetry.addData("Request at fault",request);
         if (running) telemetry.addData("Target / open loop","%.2f / %.3f",target,request);
         telemetry.addData("State",turret.getState()+" "+turret.getFault());
         telemetry.addData("CSV",file);
