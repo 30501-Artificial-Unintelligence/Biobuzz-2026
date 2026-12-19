@@ -29,9 +29,9 @@ public class TurretCharacterizationTest extends OpMode {
     private File file;
     private boolean running, wasX, wasA, wasB, wasLeft, wasRight, wasY, profile;
     private int index, attempt, level, signAtStart;
-    private long startNs, phaseNs, stableNs, lastNs;
+    private long startNs, phaseNs, stableNs;
     private double zero, phaseAngle, restAngle, peak, speed, volts, midAngle;
-    private double vmax, accel, kp, kd, kv;
+    private double vmax, accel, kp, kd, kv, leftKs, rightKs, profileLimit, tolerance, trimMs, trimDeg;
     private String status = "Face forward. A saves zero if needed.";
     private String result = "";
 
@@ -46,7 +46,7 @@ public class TurretCharacterizationTest extends OpMode {
             csv.write("time_ms,attempt,mode,trial,rep,direction,phase,phase_ms,target_deg,actual_deg,"
                     + "velocity_deg_s,power,voltage,error_deg,encoder_v,zero_v,request,profile,"
                     + "reference_deg,reference_deg_s,kp,ki,kd,kv,ks_left,ks_right,max_power,"
-                    + "max_deg_s,accel_deg_s2,servo_sign,encoder_sign,tolerance_deg,event\n");
+                    + "max_deg_s,accel_deg_s2,servo_sign,encoder_sign,tolerance_deg,raw_v,rejected,reject_count,filtered_deg_s,trim_count,trim_ms,trim_deg,event\n");
             csv.flush();
         } catch (IOException e) { logError(e); }
         telemetry.addLine(status);
@@ -94,6 +94,8 @@ public class TurretCharacterizationTest extends OpMode {
         telemetry.addData("Angle / deg/s / power", "%.2f / %.1f / %.3f", turret.getAngleDegrees(), speed, turret.getPower());
         telemetry.addData("State", "%s %s", turret.getState(), turret.getFault());
         if (!result.isEmpty()) telemetry.addLine(result);
+        telemetry.addData("Rejected samples / trims", "%d / %d", turret.getRejectedSamples(),
+                profile ? turret.getTrimCount() : 0);
         telemetry.addData("CSV", csv == null ? "LOG UNAVAILABLE" : file.getName());
     }
 
@@ -105,11 +107,14 @@ public class TurretCharacterizationTest extends OpMode {
         profile = mode == Mode.STEP && USE_PROFILE;
         vmax = PROFILE_MAX_DEG_S; accel = PROFILE_ACCEL_DEG_S2;
         kp = PROFILE_KP; kd = PROFILE_KD; kv = PROFILE_KV;
+        leftKs = PROFILE_KS_LEFT; rightKs = PROFILE_KS_RIGHT;
+        profileLimit = PROFILE_MAX_POWER; tolerance = PROFILE_TOLERANCE_DEG;
+        trimMs = PROFILE_TRIM_MS; trimDeg = PROFILE_TRIM_DEG;
+        if (profile) turret.setProfileTuning(leftKs, rightKs, profileLimit, tolerance, trimMs, trimDeg);
         signAtStart = SERVO_SIGN;
         zero = 360 * Math.rint(turret.getAngleDegrees()/360);
         running = true;
         status = "Running. Release X to stop.";
-        lastNs = now;
         speed = 0;
         nextTrial(now);
     }
@@ -140,20 +145,23 @@ public class TurretCharacterizationTest extends OpMode {
             turret.characterizePower(phase == Phase.REST || phase == Phase.COAST ? 0 : request());
         }
         double angle = turret.getAngleDegrees();
+        volts = battery == null ? Double.NaN : battery.getVoltage();
+        if (turret.isSampleRejected() && turret.getState() != TurretSubsystem.State.FAULT) {
+            stableNs = 0;
+            write(now, target, "REJECTED_SAMPLE");
+            return;
+        }
         if (turret.getState() != TurretSubsystem.State.TRACKING || !Double.isFinite(angle)) {
             finish("SENSOR_OR_CONFIG_FAULT");
             return;
         }
-        double dt = (now-lastNs)*1e-9;
-        lastNs = now;
-        speed += dt/(0.04+dt) * (turret.getVelocityDegSec()-speed);
-        volts = battery == null ? Double.NaN : battery.getVoltage();
+        speed = turret.getFilteredSpeed();
         double elapsed = (now-phaseNs)*1e-9;
         double travel = (angle-phaseAngle)*direction();
         double residual = Math.abs(target-angle);
         boolean stationary = Math.abs(speed)<5;
         boolean settled = stationary && (mode != Mode.STEP ||
-                (residual <= 1 && (!profile || turret.getReferenceDegrees() == target)));
+                (residual <= (profile ? tolerance : 1) && (!profile || turret.getReferenceDegrees() == target)));
         if (!settled) stableNs = 0;
         else if (stableNs == 0) stableNs = now;
         double stable = stableNs == 0 ? 0 : (now-stableNs)*1e-9;
@@ -234,9 +242,13 @@ public class TurretCharacterizationTest extends OpMode {
                 + "," + (profile ? turret.getReferenceDegrees() : target)
                 + "," + (profile ? turret.getReferenceSpeed() : Double.NaN)
                 + "," + (profile ? kp : kP) + "," + (profile ? 0 : kI) + "," + (profile ? kd : kD)
-                + "," + (profile ? kv : 0) + "," + kS_LEFT + "," + kS_RIGHT + "," + MAX_POWER
+                + "," + (profile ? kv : 0) + "," + (profile ? leftKs : kS_LEFT) + "," + (profile ? rightKs : kS_RIGHT)
+                + "," + (profile ? Math.min(profileLimit, MAX_POWER) : MAX_POWER)
                 + "," + vmax + "," + accel + "," + SERVO_SIGN + "," + ENCODER_SIGN
-                + "," + TOLERANCE_DEG + "," + event + "\n");
+                + "," + (profile ? tolerance : TOLERANCE_DEG) + "," + turret.getRawSampleVolts()
+                + "," + turret.isSampleRejected() + "," + turret.getRejectedSamples()
+                + "," + turret.getFilteredSpeed() + "," + (profile ? turret.getTrimCount() : 0)
+                + "," + trimMs + "," + trimDeg + "," + event + "\n");
     }
 
     private void finish(String event) throws IOException {
