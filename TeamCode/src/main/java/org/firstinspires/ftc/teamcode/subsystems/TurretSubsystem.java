@@ -30,7 +30,7 @@ public final class TurretSubsystem {
     private int encoderSign, watchDirection;
     private boolean initialized, pwmDisabled;
     private State state = State.DISABLED;
-    private String fault = "";
+    private String fault = "", motionWarning = "";
     private double lastValidVolts = Double.NaN;
 
     public TurretSubsystem(HardwareMap map) {
@@ -84,6 +84,7 @@ public final class TurretSubsystem {
         }
         searching = returning = homed = false;
         integral = 0;
+        motionWarning = "";
         watchStart = settledSince = 0;
         error = Double.NaN;
         if (state != State.FAULT) state = State.DISABLED;
@@ -196,7 +197,7 @@ public final class TurretSubsystem {
         if (!sample(now)) return;
         if (returning) {
             if (now - started > 6_000_000_000L) { fail("Forward return timed out"); return; }
-            control(0, now);
+            control(0, now, false);
             if (state == State.FAULT) return;
             if (isAligned()) {
                 returning = false;
@@ -206,7 +207,7 @@ public final class TurretSubsystem {
             state = State.RETURNING;
             return;
         }
-        control(radians, now);
+        control(radians, now, false);
     }
 
     private void seekReference(long now) {
@@ -265,18 +266,27 @@ public final class TurretSubsystem {
             return;
         }
         boolean move = armed ? !active : active && stable;
-        guardedDrive(move ? speed : 0, driveSign, now);
+        guardedDrive(move ? speed : 0, driveSign, now, false);
     }
 
     /** Manual encoder test only. Uses the saved forward voltage without seeking the switch. */
     public void setTargetAngleRadians(double radians) {
+        trackTarget(radians, false);
+    }
+
+    /** Only for the hold-to-run Abs Encoder Test. Sensor faults still cut power. */
+    public void trackForTuning(double radians) {
+        trackTarget(radians, true);
+    }
+
+    private void trackTarget(double radians, boolean tuning) {
         long now = System.nanoTime();
         if (!sample(now)) return;
         if (!Double.isFinite(radians)) { stop(); return; }
-        control(radians, now);
+        control(radians, now, tuning);
     }
 
-    private void control(double radians, long now) {
+    private void control(double radians, long now, boolean tuning) {
         double p = kP, i = kI, d = kD, left = kS_LEFT, right = kS_RIGHT;
         double limit = MAX_POWER, tolerance = TOLERANCE_DEG;
         int sign = SERVO_SIGN;
@@ -291,6 +301,7 @@ public final class TurretSubsystem {
         double previous = error;
         error = Math.IEEEremainder(target - angle, 360.0);
         if (Math.abs(error) <= tolerance) {
+            motionWarning = "";
             integral = 0;
             watchStart = 0;
             if (settledSince == 0) settledSince = now;
@@ -312,23 +323,29 @@ public final class TurretSubsystem {
         else if (effort != 0) effort += effort > 0 ? left : -right;
         if (!Double.isFinite(effort)) { fail("Invalid PID output"); return; }
         double command = Math.max(-limit, Math.min(limit, effort));
-        guardedDrive(command, sign, now);
+        guardedDrive(command, sign, now, tuning);
     }
 
-    private void guardedDrive(double command, int sign, long now) {
+    private void guardedDrive(double command, int sign, long now, boolean tuning) {
         int direction = command > 0 ? 1 : -1;
-        if (command == 0) watchStart = 0;
-        else if (watchStart == 0 || direction != watchDirection) {
+        if (command == 0) {
+            motionWarning = "";
+            watchStart = 0;
+        } else if (watchStart == 0 || direction != watchDirection) {
             watchStart = now;
             watchAngle = angle;
             watchDirection = direction;
+            motionWarning = "";
         } else if ((angle - watchAngle) * direction < -5) {
-            fail("Wrong direction. Check servo and encoder signs");
-            return;
+            motionWarning = "Wrong direction. Check servo and encoder signs";
         } else if (now - watchStart >= 600_000_000L) {
-            if ((angle - watchAngle) * direction < 0.5) { fail("No encoder progress"); return; }
+            motionWarning = (angle - watchAngle) * direction < 0.5 ? "No encoder progress" : "";
             watchAngle = angle;
             watchStart = now;
+        }
+        if (!tuning && !motionWarning.isEmpty()) {
+            fail(motionWarning);
+            return;
         }
         drive(sign * command);
     }
@@ -338,6 +355,7 @@ public final class TurretSubsystem {
     }
 
     public State getState() { return state; }
+    public String getMotionWarning() { return motionWarning; }
     public String getFault() { return fault; }
     public double getAngleDegrees() { return initialized && !searching ? angle : Double.NaN; }
     public double getErrorDegrees() { return error; }
