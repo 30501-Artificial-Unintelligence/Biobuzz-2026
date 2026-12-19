@@ -12,8 +12,9 @@ public final class TurretCalibration {
     public static final double TURRET_PER_ENCODER = 36.0 / 57.0;
     public static final double TURRET_PER_SERVO = (60.0 / 48.0) * TURRET_PER_ENCODER;
     public static final double ENCODER_PERIOD_DEG = 360.0 * TURRET_PER_ENCODER;
-    public static final double ENCODER_MIN_VOLTS = 0.100;
-    public static final double ENCODER_MAX_VOLTS = 3.245;
+    // Provisional endpoints from a hand sweep. Use the full span for wraparound.
+    public static final double ENCODER_MIN_VOLTS = 0.010;
+    public static final double ENCODER_MAX_VOLTS = 3.256;
     public static final double ENCODER_SPAN_VOLTS = ENCODER_MAX_VOLTS - ENCODER_MIN_VOLTS;
 
     // Positive turret angle is left (CCW viewed from above).
@@ -39,7 +40,9 @@ public final class TurretCalibration {
     public double centerVolts() { return prefs.getFloat(ZERO_KEY, -1.0f); }
 
     public static boolean validVoltage(double volts) {
-        return volts >= ENCODER_MIN_VOLTS - 0.02 && volts <= ENCODER_MAX_VOLTS + 0.02;
+        // Leave headroom for samples closer to the wrap than the measured extrema.
+        // Keep rail readings invalid even when the measured minimum is below 20 mV.
+        return volts > 0.0 && volts < 3.3;
     }
 
     public boolean saveForward(double volts) {
