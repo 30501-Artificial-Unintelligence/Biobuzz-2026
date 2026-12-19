@@ -15,9 +15,9 @@ import static org.firstinspires.ftc.teamcode.subsystems.TurretCalibration.*;
 @TeleOp(name="Turret Tracking Test", group="Test")
 public class TurretTrackingTest extends OpMode {
     public static volatile double SCORE_DEG = 3, FINE_DEG = 1;
-    public static volatile double LEAD_MS = 100, COAST_MS = 100;
-    public static volatile double POSITION_GAIN = 7, ACCEL_DPS2 = 1200;
-    public static volatile double LEFT_KS = .065, RIGHT_KS = .075, POWER_LIMIT = .10;
+    // Snapshot at X press. Start with pure PD, optional directional friction compensation.
+    public static volatile double KP = .012, KD = .00015;
+    public static volatile double LEFT_KS = 0, RIGHT_KS = 0, POWER_LIMIT = .10;
     private static final int[] RATES = {30,60,90,120,180};
     private static final int[] CROSSING_RATES = {60,120};
     private TurretSubsystem turret;
@@ -101,36 +101,25 @@ public class TurretTrackingTest extends OpMode {
 
     // Independent of the generator. Accept a new bearing and angular rate on every sample.
     static final class Controller implements TurretSubsystem.TrackingTestController {
-        final double lead = LEAD_MS*.001, coast = COAST_MS*.001, gain = POSITION_GAIN;
-        final double accel = ACCEL_DPS2, left = LEFT_KS, right = RIGHT_KS;
+        final double kp = KP, kd = KD, left = LEFT_KS, right = RIGHT_KS;
         final double cap = min(.10, min(MAX_POWER, POWER_LIMIT)), fine = FINE_DEG, score = SCORE_DEG;
-        double target, rate, error, predicted, demand;
+        double target, rate, error, pTerm, dTerm;
+
         boolean valid() {
-            return lead >= 0 && lead <= .25 && coast >= 0 && coast <= .25
-                    && gain > 0 && gain <= 30 && accel > 0 && accel <= 10000
-                    && left > 0 && right > 0 && left <= cap && right <= cap
+            return kp > 0 && kd >= 0 && Double.isFinite(kp + kd)
+                    && left >= 0 && right >= 0 && cap > 0 && left <= cap && right <= cap
                     && fine > 0 && fine <= score && score <= 10;
         }
 
         @Override public double command(double angle, double speed, double dt) {
             error = IEEEremainder(target-angle,360);
-            predicted = error + lead*rate - coast*speed;
-            // At scripted stops measure natural coast with no cleanup pulses.
-            // A sine turning point is still part of a continuously changing goal.
-            if (rate == 0) {
-                demand = 0;
-                return 0;
-            }
-            if (abs(error) <= fine && abs(rate) < 1) return 0;
-            double desired = max(-270,min(270,rate + gain*predicted));
-            demand += max(-accel*dt,min(accel*dt,desired-demand));
-            // Coast early. Use short drive intervals below sustainable servo speed.
-            if (demand*desired <= 0) return 0;
-            double margin = abs(rate) > .01 ? -0.5 : 0.5;
-            if (signum(demand)*predicted <= margin) return 0;
-            double ks = demand > 0 ? left : right;
-            double ff = .00035*abs(demand);
-            return copySign(min(cap,max(ks,ff)),demand);
+            // Derivative on measured velocity avoids a kick when the target changes.
+            pTerm = kp * error;
+            dTerm = -kd * speed;
+            if (abs(error) <= fine) return 0;
+            double effort = pTerm + dTerm;
+            if (effort != 0) effort += effort > 0 ? left : -right;
+            return max(-cap,min(cap,effort));
         }
     }
 
@@ -142,7 +131,7 @@ public class TurretTrackingTest extends OpMode {
             if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Cannot create log directory");
             file = File.createTempFile("tracking-"+System.currentTimeMillis()+"-", ".csv",dir);
             csv = new BufferedWriter(new FileWriter(file));
-            csv.write("run,time_s,phase,target_deg,target_dps,actual_deg,filtered_dps,error_deg,predicted_deg,demand_dps,power,trims,raw_v,rejected,battery_v,score_deg,fine_deg,lead_s,coast_s,gain,accel,left_ks,right_ks,cap,loop_ms,accepted_v,zero_v,raw_dps,innovation_deg,wrap_crossing,reject_count,encoder_sign,servo_sign,event\n");
+            csv.write("run,time_s,phase,target_deg,target_dps,actual_deg,filtered_dps,error_deg,predicted_deg,demand_dps,power,trims,raw_v,rejected,battery_v,score_deg,fine_deg,lead_s,coast_s,gain,accel,left_ks,right_ks,cap,loop_ms,accepted_v,zero_v,raw_dps,innovation_deg,wrap_crossing,reject_count,encoder_sign,servo_sign,controller,kp,kd,p_term,d_term,event\n");
             csv.flush();
         } catch (IOException e) { failed(e); }
     }
@@ -166,7 +155,7 @@ public class TurretTrackingTest extends OpMode {
         innovation = Double.NaN;
         if (turret.isSampleRejected()) {
             rejected++;
-            control.error = control.predicted = Double.NaN;
+            control.error = control.pTerm = control.dTerm = Double.NaN;
         } else {
             double volts = turret.getSampledVoltage();
             crossed = abs(volts-previousV) > ENCODER_SPAN_VOLTS/2;
@@ -191,14 +180,15 @@ public class TurretTrackingTest extends OpMode {
     }
 
     private void record(String event) throws IOException {
+        // Retain legacy prediction and motion-profile columns as NaN for older log readers.
         Controller c = control;
         csv.write(run+","+elapsed+","+goal.phase+","+c.target+","+c.rate+","+turret.getAngleDegrees()
-                +","+turret.getFilteredSpeed()+","+c.error+","+c.predicted+","+c.demand+","+turret.getPower()
+                +","+turret.getFilteredSpeed()+","+c.error+",NaN,NaN"+","+turret.getPower()
                 +",0"+","+turret.getRawSampleVolts()+","+turret.isSampleRejected()
                 +","+(battery == null ? Double.NaN : battery.getVoltage())+","+c.score+","+c.fine
-                +","+c.lead+","+c.coast+","+c.gain+","+c.accel+","+c.left+","+c.right+","+c.cap+","+loopMs
+                +",NaN,NaN,NaN,NaN"+","+c.left+","+c.right+","+c.cap+","+loopMs
                 +","+turret.getSampledVoltage()+","+turret.getZero()+","+turret.getVelocityDegSec()
-                +","+innovation+","+crossed+","+rejected+","+ENCODER_SIGN+","+sign+","+event+"\n");
+                +","+innovation+","+crossed+","+rejected+","+ENCODER_SIGN+","+sign+",PD,"+c.kp+","+c.kd+","+c.pTerm+","+c.dTerm+","+event+"\n");
     }
 
     private void finish(String message) throws IOException {
@@ -262,7 +252,7 @@ public class TurretTrackingTest extends OpMode {
                     control.rate = goal.rate;
                     turret.characterizeTracking(control);
                     if (turret.getState() == TurretSubsystem.State.FAULT) {
-                        control.error = control.predicted = Double.NaN;
+                        control.error = control.pTerm = control.dTerm = Double.NaN;
                         finish("FAULT");
                     }
                     else if (abs(turret.getAngleDegrees()-origin) > 80) finish("TRAVEL_LIMIT");
@@ -275,7 +265,7 @@ public class TurretTrackingTest extends OpMode {
         } catch (IOException e) { failed(e); }
         lastX=x; lastA=a; lastB=b;
         telemetry.addLine("Face forward. A saves. Hold X to run. Release or B stops.");
-        telemetry.addData("Test",status);
+        telemetry.addData("PD test",status);
         telemetry.addData("State",turret.getState()+" "+turret.getFault()+" "+turret.getMotionWarning());
         telemetry.addData("Angle / power","%.2f / %.3f",turret.getAngleDegrees(),turret.getPower());
         if (running) telemetry.addData("Target / error","%.2f / %.2f",control.target,control.error);
