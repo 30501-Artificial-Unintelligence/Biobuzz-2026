@@ -82,6 +82,7 @@ public final class TurretSubsystem {
             angle = velocity = offset = 0;
             initialized = false;
         }
+        profiling = false;
         searching = returning = homed = false;
         integral = 0;
         motionWarning = "";
@@ -286,7 +287,111 @@ public final class TurretSubsystem {
         control(radians, now, tuning);
     }
 
+    // Opt-in profile for fixed-angle moves in Abs Encoder Test only.
+    private boolean profiling, boostUsed;
+    private double profileMaxSpeed, profileAcceleration;
+    private double profileStart, profileGoal, profileTime, reference, referenceSpeed;
+    private double filteredSpeed, stillTime, boostTime;
+
+    public double getReferenceDegrees() { return reference; }
+    public double getReferenceSpeed() { return referenceSpeed; }
+    public double getFilteredSpeed() { return filteredSpeed; }
+
+    /** Rest-to-rest trapezoid, triangular when the move is too short to reach cruise speed. */
+    private void advanceProfile(double vmax, double accel) {
+        double distance = Math.abs(profileGoal - profileStart);
+        double direction = Math.signum(profileGoal - profileStart);
+        double peak = Math.min(vmax, Math.sqrt(distance * accel));
+        double ramp = peak / accel;
+        double brakeAt = peak > 0 ? distance / peak : 0;
+        double remaining = brakeAt + ramp - profileTime;
+        if (remaining <= 0) {
+            reference = profileGoal;
+            referenceSpeed = 0;
+        } else if (profileTime < ramp) {
+            referenceSpeed = direction * accel * profileTime;
+            reference = profileStart + 0.5 * referenceSpeed * profileTime;
+        } else if (profileTime < brakeAt) {
+            referenceSpeed = direction * peak;
+            reference = profileStart + referenceSpeed * (profileTime - ramp / 2);
+        } else {
+            referenceSpeed = direction * accel * remaining;
+            reference = profileGoal - 0.5 * referenceSpeed * remaining;
+        }
+    }
+
+    public void trackProfileForTuning(double goalDeg, double vmax, double accel,
+                                      double kp, double kd, double kv) {
+        long now = System.nanoTime();
+        if (!sample(now)) return;
+        double left = kS_LEFT, right = kS_RIGHT, tolerance = TOLERANCE_DEG;
+        double limit = MAX_POWER;
+        int sign = SERVO_SIGN;
+        if (!(Double.isFinite(goalDeg) && vmax > 0 && accel > 0 && kp > 0 && kd >= 0 && kv >= 0
+                && left >= 0 && right >= 0 && Double.isFinite(vmax + accel + kp + kd + kv + left + right)
+                && limit > 0 && limit <= 1 && tolerance > 0 && tolerance <= 10
+                && (sign == 1 || sign == -1))) {
+            fail("Check profile settings");
+            return;
+        }
+        // Pick the nearest equivalent angle once, including across the encoder wrap.
+        if (!profiling || Math.abs(Math.IEEEremainder(goalDeg - profileGoal, 360)) > 1e-6) {
+            profileMaxSpeed = vmax;
+            profileAcceleration = accel;
+            boostUsed = false;
+            profileStart = angle;
+            profileGoal = angle + Math.IEEEremainder(goalDeg - angle, 360);
+            profileTime = filteredSpeed = stillTime = boostTime = 0;
+            settledSince = watchStart = 0;
+            motionWarning = "";
+            profiling = true;
+        } else {
+            profileTime += dt;
+            filteredSpeed += dt / (0.035 + dt) * (velocity - filteredSpeed);
+        }
+        // Latch limits for the move so a live edit cannot jump the reference.
+        advanceProfile(profileMaxSpeed, profileAcceleration);
+        state = State.TRACKING;
+        error = profileGoal - angle;
+        boolean slow = Math.abs(filteredSpeed) < 5;
+        if (Math.abs(error) <= tolerance) {
+            stillTime = boostTime = 0;
+            if (!slow || reference != profileGoal) settledSince = 0;
+            else if (settledSince == 0) settledSince = now;
+            guardedDrive(0, sign, now, true);
+            return;
+        }
+        settledSince = 0;
+        double effort = kp * (reference - angle) + kd * (referenceSpeed - filteredSpeed)
+                + kv * referenceSpeed;
+        // Use kS as a brief breakaway floor only after sustained low speed.
+        // Never impose that floor on braking or a moving reversal.
+        // Rearm only after real motion, not every few loops at a stalled target.
+        if (Math.abs(filteredSpeed) > 12) boostUsed = false;
+        if (!slow || effort * error <= 0) {
+            stillTime = boostTime = 0;
+        } else {
+            stillTime += dt;
+            if (!boostUsed && stillTime >= 0.12) {
+                boostUsed = true;
+                boostTime = 0.045;
+                stillTime = 0;
+            }
+            if (boostTime > 0) {
+                effort = effort > 0 ? Math.max(left, effort) : Math.min(-right, effort);
+                boostTime -= dt;
+            }
+        }
+        if (!Double.isFinite(effort)) { fail("Invalid profile output"); return; }
+        guardedDrive(Math.max(-limit, Math.min(limit, effort)), sign, now, true);
+    }
+
     private void control(double radians, long now, boolean tuning) {
+        if (profiling) {
+            profiling = false;
+            error = Double.NaN;
+            settledSince = watchStart = 0;
+        }
         double p = kP, i = kI, d = kD, left = kS_LEFT, right = kS_RIGHT;
         double limit = MAX_POWER, tolerance = TOLERANCE_DEG;
         int sign = SERVO_SIGN;
