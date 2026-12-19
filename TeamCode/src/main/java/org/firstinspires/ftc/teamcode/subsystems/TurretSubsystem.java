@@ -316,6 +316,27 @@ public final class TurretSubsystem {
         control(radians, now, tuning);
     }
 
+    public interface TrackingTestController {
+        double command(double angleDeg, double speedDegSec, double dtSec);
+    }
+
+    /** Sample and actuate in the same loop. Only used by the moving-target test. */
+    public void characterizeTracking(TrackingTestController controller) {
+        long now = System.nanoTime();
+        if (!sample(now)) {
+            if (isSampleRejected()) disablePwm();
+            return;
+        }
+        double command = controller.command(angle, filteredSpeed, dt);
+        int sign = SERVO_SIGN;
+        if (!Double.isFinite(command) || Math.abs(command) > 0.10 || Math.abs(sign) != 1) {
+            fail("Invalid tracking test power/sign");
+            return;
+        }
+        state = State.TRACKING;
+        guardedDrive(command, sign, now, true);
+    }
+
     /** Open-loop diagnostic only. Zero keeps neutral PWM active for braking measurements. */
     public void characterizePower(double power) {
         if (!sample(System.nanoTime())) return;
@@ -631,3 +652,4 @@ public final class TurretSubsystem {
     public double getVoltage() { return encoder.getVoltage(); }
     public double getZero() { return zero; }
 }
+
