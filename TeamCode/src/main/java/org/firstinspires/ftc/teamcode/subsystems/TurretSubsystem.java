@@ -31,7 +31,16 @@ public final class TurretSubsystem {
     private boolean initialized, pwmDisabled;
     private State state = State.DISABLED;
     private String fault = "", motionWarning = "";
-    private double lastValidVolts = Double.NaN;
+    private double lastValidVolts = Double.NaN, rawSampleVolts = Double.NaN;
+    // Measured peak sustained speed ~500 deg/s. Allow for repeated hub ADC samples.
+    private static final double SPEED_LIMIT_DPS = 900, SAMPLE_SLACK_DEG = 3;
+    private static final double VELOCITY_TAU_S = 0.035;
+    private int rejectedSamples, rejectionStreak;
+    private double rejectedVolts;
+
+    public int getRejectedSamples() { return rejectedSamples; }
+    public boolean isSampleRejected() { return rejectionStreak != 0; }
+    public double getRawSampleVolts() { return rawSampleVolts; }
 
     public TurretSubsystem(HardwareMap map) {
         first = map.get(CRServo.class, "turretServo");
@@ -146,12 +155,12 @@ public final class TurretSubsystem {
         int sign = ENCODER_SIGN;
         if (sign != 1 && sign != -1) return encoderFault("ENCODER_SIGN must be +1 or -1");
         double volts = encoder.getVoltage();
+        rawSampleVolts = volts;
         if (!validVoltage(volts)) {
             // Keep the exact failed sample even if the signal recovers before telemetry.
             return encoderFault(String.format(java.util.Locale.US, "Encoder V before / fault: %.4f / %.4f",
                     lastValidVolts, volts));
         }
-        lastValidVolts = volts;
         double next = unwrapDegrees(volts, zero, sign, angle - offset) + offset;
         if (!Double.isFinite(next)) return encoderFault("Invalid encoder angle");
         if (!initialized) {
@@ -163,12 +172,31 @@ public final class TurretSubsystem {
             }
             encoderSign = sign;
             initialized = true;
-            dt = velocity = 0;
+            dt = velocity = filteredSpeed = 0;
         } else {
             dt = (now - lastSample) * 1e-9;
-            if (dt > 0.15 || sign != encoderSign) return encoderFault("Lost turn reference");
-            velocity = dt > 0 ? (next - angle) / dt : 0;
+            // Compare after unwrapping. Never advance time or origin for an outlier.
+            // At 120 ms the acceptance radius is still below half an encoder turn.
+            if (dt > 0.120 || sign != encoderSign) return encoderFault("Lost turn reference");
+            double delta = next - angle;
+            // A repeated ADC value must not become plausible just because time passed.
+            if ((rejectionStreak > 0 && Math.abs(volts - rejectedVolts) < 0.002)
+                    || Math.abs(delta) > SAMPLE_SLACK_DEG + SPEED_LIMIT_DPS * dt) {
+                rejectedVolts = volts;
+                rejectedSamples++;
+                rejectionStreak++;
+                settledSince = 0;
+                if (rejectionStreak >= 3 || dt >= 0.040) {
+                    return encoderFault("Repeated encoder jumps. Check signal and face forward.");
+                }
+                // Skip the control update. Keep the last output for a brief ADC glitch.
+                return false;
+            }
+            velocity = dt > 0 ? delta / dt : 0;
+            filteredSpeed += dt / (VELOCITY_TAU_S + dt) * (velocity - filteredSpeed);
         }
+        rejectionStreak = 0;
+        lastValidVolts = volts;
         angle = next;
         lastSample = now;
         return true;
@@ -314,7 +342,23 @@ public final class TurretSubsystem {
     }
 
     // Opt-in profile for fixed-angle moves in Abs Encoder Test only.
-    private boolean profiling, boostUsed;
+    private boolean profiling, startAssisted;
+    private double testLeft = 0.065, testRight = 0.075, testLimit = 0.10, testTolerance = 1.0;
+    private double trimSeconds = 0.035, trimRange = 5;
+    private int trimCount;
+    private double retryDelay;
+    public int getTrimCount() { return trimCount; }
+
+    /** Instance-local test parameters. Never write to match calibration. */
+    public void setProfileTuning(double left, double right, double limit, double tolerance,
+                                 double trimMs, double trimDegrees) {
+        testLeft = left;
+        testRight = right;
+        testLimit = limit;
+        testTolerance = tolerance;
+        trimSeconds = trimMs / 1000;
+        trimRange = trimDegrees;
+    }
     private double profileMaxSpeed, profileAcceleration;
     private double profileStart, profileGoal, profileTime, reference, referenceSpeed;
     private double filteredSpeed, stillTime, boostTime;
@@ -355,10 +399,12 @@ public final class TurretSubsystem {
                               double kd, double kv, boolean absolutePath) {
         long now = System.nanoTime();
         if (!sample(now)) return;
-        double left = kS_LEFT, right = kS_RIGHT, tolerance = TOLERANCE_DEG;
-        double limit = MAX_POWER;
+        double left = testLeft, right = testRight, tolerance = testTolerance;
+        double limit = Math.min(MAX_POWER, testLimit);
         int sign = SERVO_SIGN;
-        if (!(Double.isFinite(goalDeg) && vmax > 0 && accel > 0 && kp > 0 && kd >= 0 && kv >= 0
+        if (!(trimSeconds >= 0 && trimSeconds <= 0.12 && trimRange >= 0 && trimRange <= 15
+                && testLimit > 0 && testLimit <= 1 && MAX_POWER <= 1 && Double.isFinite(goalDeg)
+                && vmax > 0 && accel > 0 && kp > 0 && kd >= 0 && kv >= 0
                 && left >= 0 && right >= 0 && Double.isFinite(vmax + accel + kp + kd + kv + left + right)
                 && limit > 0 && limit <= 1 && tolerance > 0 && tolerance <= 10
                 && (sign == 1 || sign == -1))) {
@@ -370,22 +416,23 @@ public final class TurretSubsystem {
         if (!profiling || Math.abs(absolutePath ? goalChange : Math.IEEEremainder(goalChange, 360)) > 1e-6) {
             profileMaxSpeed = vmax;
             profileAcceleration = accel;
-            boostUsed = false;
+            startAssisted = false;
+            trimCount = 0;
             profileStart = angle;
             profileGoal = absolutePath ? goalDeg : angle + Math.IEEEremainder(goalDeg - angle, 360);
-            profileTime = filteredSpeed = stillTime = boostTime = 0;
+            profileTime = retryDelay = stillTime = boostTime = 0;
             settledSince = watchStart = 0;
             motionWarning = "";
             profiling = true;
         } else {
             profileTime += dt;
-            filteredSpeed += dt / (0.035 + dt) * (velocity - filteredSpeed);
         }
         // Latch limits for the move so a live edit cannot jump the reference.
         advanceProfile(profileMaxSpeed, profileAcceleration);
         state = State.TRACKING;
         error = profileGoal - angle;
         boolean slow = Math.abs(filteredSpeed) < 5;
+        retryDelay = Math.max(0, retryDelay - dt);
         if (Math.abs(error) <= tolerance) {
             stillTime = boostTime = 0;
             if (!slow || reference != profileGoal) settledSince = 0;
@@ -396,23 +443,29 @@ public final class TurretSubsystem {
         settledSince = 0;
         double effort = kp * (reference - angle) + kd * (referenceSpeed - filteredSpeed)
                 + kv * referenceSpeed;
-        // Use kS as a brief breakaway floor only after sustained low speed.
-        // Never impose that floor on braking or a moving reversal.
-        // Rearm only after real motion, not every few loops at a stalled target.
-        if (Math.abs(filteredSpeed) > 12) boostUsed = false;
+        // A continuous kS on every reversal made the turret hunt. Only assist
+        // motion from rest. Let each correction coast before considering another.
+        boolean trim = Math.abs(error) <= trimRange;
+        if (Math.abs(filteredSpeed) > 12) startAssisted = false;
         if (!slow || effort * error <= 0) {
             stillTime = boostTime = 0;
-        } else {
+        } else if (boostTime <= 0) {
             stillTime += dt;
-            if (!boostUsed && stillTime >= 0.12) {
-                boostUsed = true;
-                boostTime = 0.045;
+            if (stillTime >= 0.12 && retryDelay <= 0) {
+                if (trim && trimSeconds > 0 && trimCount < 3) {
+                    boostTime = trimSeconds;
+                    trimCount++;
+                } else if (!trim && !startAssisted) {
+                    startAssisted = true;
+                    boostTime = 0.10;
+                }
+                retryDelay = boostTime + 0.30;
                 stillTime = 0;
             }
-            if (boostTime > 0) {
-                effort = effort > 0 ? Math.max(left, effort) : Math.min(-right, effort);
-                boostTime -= dt;
-            }
+        }
+        if (boostTime > 0) {
+            effort = effort > 0 ? Math.max(left, effort) : Math.min(-right, effort);
+            boostTime -= dt;
         }
         if (!Double.isFinite(effort)) { fail("Invalid profile output"); return; }
         guardedDrive(Math.max(-limit, Math.min(limit, effort)), sign, now, true);
@@ -452,7 +505,7 @@ public final class TurretSubsystem {
         settledSince = 0;
         if (i == 0 || !Double.isFinite(previous) || previous * error <= 0) integral = 0;
         // Derivative on measurement avoids a kick when switching goals.
-        double base = p * error - d * velocity;
+        double base = p * error - d * filteredSpeed;
         double candidate = integral + i * error * dt;
         double available = Math.max(0, limit - (error > 0 ? left : right));
         if (Math.abs(base + candidate) <= available || candidate * error < 0) {
