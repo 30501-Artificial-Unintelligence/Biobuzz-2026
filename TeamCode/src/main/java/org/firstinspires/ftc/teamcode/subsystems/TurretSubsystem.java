@@ -1,111 +1,306 @@
 package org.firstinspires.ftc.teamcode.subsystems;
 
+import com.qualcomm.robotcore.hardware.CRServo;
+import com.qualcomm.robotcore.hardware.DcMotor;
+import com.qualcomm.robotcore.hardware.DcMotorController;
+import com.qualcomm.robotcore.hardware.DcMotorSimple;
+import com.qualcomm.robotcore.hardware.DigitalChannel;
 import com.qualcomm.robotcore.hardware.HardwareMap;
 import com.qualcomm.robotcore.hardware.PwmControl;
-import com.qualcomm.robotcore.hardware.ServoImplEx;
+import com.qualcomm.robotcore.hardware.TouchSensor;
+import java.util.concurrent.atomic.AtomicReference;
 
-/** Open-loop dual SWYFT turret. All reported values are commands, not measurements. */
+import static org.firstinspires.ftc.teamcode.subsystems.TurretCalibration.*;
+
+/** Incremental feedback on the intermediate shaft. Positive turret motion is CCW. */
 public final class TurretSubsystem {
-    public enum State { DISABLED, TRACKING, BOUNDARY_HOLD }
-
-    private static final double TRAVEL = TurretCalibration.TURRET_TRAVEL_RAD;
-    private static final double HYSTERESIS = Math.toRadians(3.0);
-
-    private final ServoImplEx servo;
-    private final ServoImplEx servo2;
-    private final boolean reverseSecondServo = TurretCalibration.REVERSE_SECOND_SERVO;
-    private final int sign = TurretCalibration.SERVO_SIGN;
-    private final double center;
-    private final double midpoint;
+    public enum State { DISABLED, CLEARING, SEEKING, RETURNING, TRACKING, TEST, FAULT }
+    private final CRServo first, second;
+    private final DcMotorController counter;
+    private final TouchSensor touch;
+    private final DigitalChannel digital;
     private State state = State.DISABLED;
-    private double target = Double.NaN;
-    private double position = Double.NaN;
-    private boolean pwmDisabled;
-    private double appliedPreload = 0.010;
+    private String fault = "";
+    private boolean disabled, homed, active, inverted;
+    private int ticks, driveSign, watchDirection;
+    private long lastSample, stillSince, settledSince, watchStart, started, changed;
+    private double angle, scale, dt, velocity, power, integral, watchAngle, previousAngle;
+    private double edge, entry, searchStart, error = Double.NaN;
 
-    public TurretSubsystem(HardwareMap hardwareMap) {
-        TurretCalibration.loadServoCenter(hardwareMap);
-        center = TurretCalibration.SERVO_CENTER;
-        midpoint = sign * (0.5 - center) * TRAVEL;
-        if (!(center > 0 && center < 1) || (sign != 1 && sign != -1)) {
-            throw new IllegalArgumentException("Check SERVO_CENTER (0..1) and SERVO_SIGN (+1 or -1)");
-        }
-        servo = hardwareMap.get(ServoImplEx.class, "turretServo");
-        servo2 = hardwareMap.get(ServoImplEx.class, "turretServo2");
-        PwmControl.PwmRange range = new PwmControl.PwmRange(500, 2500);
-        servo.setPwmRange(range);
-        servo2.setPwmRange(range);
+    public TurretSubsystem(HardwareMap map) {
+        DcMotor port = map.get(DcMotor.class, ENCODER_MOTOR);
+        if (port.getPortNumber() != ENCODER_PORT)
+            throw new IllegalArgumentException(ENCODER_MOTOR + " must own encoder port " + ENCODER_PORT);
+        // Bypass the SDK motor direction: shooter sets REVERSE, standalone tests may not.
+        counter = port.getController();
+        first = map.get(CRServo.class, "turretServo");
+        second = map.get(CRServo.class, "turretServo2");
+        first.setDirection(DcMotorSimple.Direction.FORWARD);
+        second.setDirection(DcMotorSimple.Direction.FORWARD);
+        disablePwm();
+        touch = map.tryGet(TouchSensor.class, "turretHome");
+        digital = touch == null ? map.tryGet(DigitalChannel.class, "turretHome") : null;
+        if (digital != null) digital.setMode(DigitalChannel.Mode.INPUT);
+        resetReference();
     }
 
-    /** Immediately command the robot-relative angle, positive CCW from forward. */
-    public void setTargetAngleRadians(double radians) {
-        if (!Double.isFinite(radians)) {
-            stop();
+    private void resetReference() {
+        scale = degreesPerTick();
+        driveSign = SERVO_SIGN;
+        inverted = INVERT_HOME_SWITCH;
+        edge = HOME_CCW_ENTRY_DEG;
+        ticks = counter.getMotorCurrentPosition(ENCODER_PORT);
+        angle = velocity = dt = 0;
+        lastSample = stillSince = 0;
+        homed = false;
+        fault = "";
+        state = State.DISABLED;
+    }
+
+    private static void pwm(CRServo servo, boolean enable) {
+        if (!(servo instanceof PwmControl)) return;
+        if (enable) ((PwmControl) servo).setPwmEnable();
+        else ((PwmControl) servo).setPwmDisable();
+    }
+
+    private void drive(double command) {
+        power = command * driveSign;
+        first.setPower(power);
+        second.setPower(power);
+        if (disabled) {
+            pwm(first,true);
+            pwm(second,true);
+            disabled = false;
+        }
+    }
+
+    public void disablePwm() {
+        if (disabled) return;
+        first.setPower(0);
+        second.setPower(0);
+        power = 0;
+        pwm(first,false);
+        pwm(second,false);
+        disabled = true;
+    }
+
+    private void neutral() {
+        disablePwm();
+        error = Double.NaN;
+        integral = 0;
+        settledSince = watchStart = 0;
+        if (state != State.FAULT) state = State.DISABLED;
+    }
+
+    public void stop() {
+        neutral();
+        homed = false;
+    }
+
+    /** Software origin only. Never reset, configure or power the shooter motor. */
+    public void zeroForTest() {
+        stop();
+        resetReference();
+    }
+
+    public void requestHome() { zeroForTest(); }
+
+    private boolean fail(String reason) {
+        fault = reason;
+        state = State.FAULT;
+        stop();
+        return false;
+    }
+
+    private boolean sample(long now) {
+        if (state == State.FAULT) return false;
+        if (!Double.isFinite(scale) || scale != degreesPerTick() || driveSign != SERVO_SIGN
+                || (driveSign != 1 && driveSign != -1) || inverted != INVERT_HOME_SWITCH
+                || !Double.isFinite(edge) || edge != HOME_CCW_ENTRY_DEG)
+            return fail("Check encoder config and signs, then re-zero");
+        int current = counter.getMotorCurrentPosition(ENCODER_PORT);
+        // Java int subtraction also handles a signed 32-bit counter rollover.
+        double delta = (current - ticks) * scale;
+        dt = lastSample == 0 ? 0 : (now-lastSample)*1e-9;
+        if (lastSample != 0 && !disabled && dt > .15) return fail("Control loop timeout");
+        if (lastSample != 0 && Math.abs(delta) > 3 + 900*dt) return fail("Encoder jump/reset");
+        ticks = current;
+        angle += delta;
+        if (dt > 0) velocity += dt/(.035+dt)*(delta/dt-velocity);
+        if (Math.abs(velocity) >= 5) stillSince = 0;
+        else if (stillSince == 0) stillSince = now;
+        lastSample = now;
+        return true;
+    }
+
+    public void observe() { neutral(); sample(System.nanoTime()); }
+    public boolean hasHomeSwitch() { return touch != null || digital != null; }
+    public boolean homeActive() {
+        return hasHomeSwitch() && ((touch != null ? touch.isPressed() : !digital.getState()) != inverted);
+    }
+
+    private void guarded(double u, long now, boolean allowStall) {
+        if (!Double.isFinite(u) || Math.abs(u) > .25) { fail("Invalid turret power"); return; }
+        int direction = u > 0 ? 1 : -1;
+        if (u == 0) watchStart = 0;
+        else if (watchStart == 0 || direction != watchDirection) {
+            watchStart = now;
+            watchAngle = angle;
+            watchDirection = direction;
+        } else if ((angle-watchAngle)*direction < -5) {
+            fail("Wrong direction. Check signs");
+            return;
+        } else if (now-watchStart >= 750_000_000L) {
+            if ((angle-watchAngle)*direction < .5 && Math.abs(u) >= (allowStall ? .12 : .05)) {
+                fail("No encoder progress");
+                return;
+            }
+            watchStart = now;
+            watchAngle = angle;
+        }
+        drive(u);
+    }
+
+    /** Bounded open-loop characterization. Low commands may intentionally be below breakaway. */
+    public void testPower(double u) {
+        long now = System.nanoTime();
+        if (!sample(now)) return;
+        if (!(Math.abs(u) <= .15)) { fail("Test limit 0.15"); return; }
+        state = State.TEST;
+        guarded(u,now,true);
+    }
+
+    public void testPid(double degrees) {
+        long now = System.nanoTime();
+        // Use an unwrapped reference for repeatable signed 180 degree tests.
+        if (sample(now)) pid(degrees,now,false);
+    }
+
+    private void pid(double target, long now, boolean shortest) {
+        double p=kP, i=kI, d=kD, left=kS_LEFT, right=kS_RIGHT, limit=MAX_POWER, tol=TOLERANCE_DEG;
+        if (!(limit > 0 && limit <= .25 && tol > 0 && tol <= 10 && p >= 0 && i >= 0 && d >= 0
+                && left >= 0 && right >= 0 && left <= limit && right <= limit
+                && Double.isFinite(p+i+d+target))) { fail("Check PID settings"); return; }
+        state = State.TRACKING;
+        double previous = error;
+        error = shortest ? Math.IEEEremainder(target-angle,360) : target-angle;
+        if (Math.abs(error) <= tol) {
+            integral = 0;
+            if (!isStill()) settledSince = 0;
+            else if (settledSince == 0) settledSince = now;
+            guarded(0,now,false);
             return;
         }
-        // The slip ring imposes no cable limit. Wrap about the middle of
-        // servo travel so a center trim can put a reachable angle past 180 deg.
-        double relative = Math.atan2(Math.sin(radians - midpoint), Math.cos(radians - midpoint));
-        double previous = target - midpoint;
-        double half = TRAVEL / 2.0;
-        // Avoid switching ends repeatedly as the requested direction crosses the gap.
-        boolean opposite = Double.isFinite(previous) && Math.abs(relative - previous) > Math.PI;
-        boolean holdEdge = opposite && Math.abs(relative) > half - HYSTERESIS;
-        if (Math.abs(relative) > half + 1e-12 || holdEdge) {
-            double side = Double.isFinite(previous) && Math.abs(previous) > 1e-9 ? previous : relative;
-            target = midpoint + Math.copySign(half, side);
-            state = State.BOUNDARY_HOLD;
-        } else {
-            target = midpoint + relative;
-            state = State.TRACKING;
+        settledSince = 0;
+        if (i == 0 || !Double.isFinite(previous) || previous*error <= 0) integral = 0;
+        double base = p*error - d*velocity;
+        double candidate = integral + i*error*dt;
+        double available = Math.max(0,limit-(error > 0 ? left : right));
+        if (Math.abs(base+candidate) <= available || candidate*error < 0)
+            integral = Math.max(-limit,Math.min(limit,candidate));
+        double effort = base + integral;
+        if (effort == 0 && p == 0 && i == 0 && d == 0) effort = error > 0 ? left : -right;
+        else if (effort != 0) effort += effort > 0 ? left : -right;
+        guarded(Math.max(-limit,Math.min(limit,effort)),now,false);
+    }
+
+    public void trackHomed(double radians) { update(true, Math.toDegrees(radians)); }
+    public void idleHomed() { update(false,0); }
+
+    private void update(boolean aim, double target) {
+        long now = System.nanoTime();
+        if (!sample(now)) return;
+        if (homed) {
+            if (aim) pid(target,now,true);
+            else neutral();
+            return;
         }
-        command(center + sign * target / TRAVEL);
+        if (!hasHomeSwitch()) { fail("Missing turretHome"); return; }
+        boolean contact = homeActive();
+        if (state == State.DISABLED) {
+            started = changed = now;
+            searchStart = previousAngle = angle;
+            active = contact;
+            state = contact ? State.CLEARING : State.SEEKING;
+        }
+        if (state == State.RETURNING) {
+            if (now-started > 6_000_000_000L) { fail("Home return timeout"); return; }
+            pid(0,now,true);
+            if (state == State.FAULT) return;
+            if (isAligned()) homed = true;
+            else state = State.RETURNING;
+            return;
+        }
+        double speed = HOME_POWER;
+        if (!(speed > 0 && speed <= .15)) { fail("Check HOME_POWER"); return; }
+        if (now-started > 20_000_000_000L || Math.abs(angle-searchStart) > 380) {
+            fail("Home switch not found");
+            return;
+        }
+        if (active != contact) {
+            changed = now;
+            active = contact;
+            entry = (previousAngle+angle)*.5;
+        }
+        previousAngle = angle;
+        if (state == State.CLEARING) {
+            if (Math.abs(angle-searchStart) > 30) { fail("Home switch stuck"); return; }
+            if (!contact && now-changed >= 15_000_000L) state = State.SEEKING;
+        } else if (contact) {
+            guarded(0,now,false);
+            if (now-changed >= 8_000_000L) {
+                angle += edge-entry;
+                state = State.RETURNING;
+                started = now;
+            }
+            return;
+        }
+        guarded(speed,now,false);
     }
 
-    /** Manual position steps in the tuning OpMode use the same PWM and direction settings. */
-    public void setTuningPosition(double requestedPosition) {
-        if (!Double.isFinite(requestedPosition)) return;
-        command(requestedPosition);
-        target = sign * (position - center) * TRAVEL;
-    }
-
-    private void command(double requestedPosition) {
-        position = Math.max(0.0, Math.min(1.0, requestedPosition));
-        servo.setPosition(position);
-        appliedPreload = getConfiguredPreload();
-        double secondPosition = (reverseSecondServo ? 1.0 - position : position) + appliedPreload;
-        servo2.setPosition(Math.max(0.0, Math.min(1.0, secondPosition)));
-        if (pwmDisabled) {
-            servo.setPwmEnable();
-            servo2.setPwmEnable();
-            pwmDisabled = false;
+    // Only transfer a settled Auto zero to the very next subsystem in this process.
+    private static final AtomicReference<Home> saved = new AtomicReference<>();
+    private final Home prior = saved.getAndSet(null);
+    private static final class Home {
+        final int count;
+        final double angle, scale, edge;
+        final long time;
+        Home(TurretSubsystem t) {
+            count = t.ticks;
+            angle = t.angle;
+            scale = t.scale;
+            edge = t.edge;
+            time = System.nanoTime();
         }
     }
 
-    /** Stop issuing commands. The servos may still hold the last position. */
-    public void stop() {
-        state = State.DISABLED;
-        target = Double.NaN;
+    public void stopAuto() {
+        saved.set(homed && isAligned() && Math.abs(Math.IEEEremainder(angle,360)) <= 3
+                ? new Home(this) : null);
+        stop();
     }
 
-    /** Release both servo channels until the next position command. */
-    public void disablePwm() {
-        servo.setPwmDisable();
-        servo2.setPwmDisable();
-        pwmDisabled = true;
+    public boolean resumeAutoHome() {
+        if (prior == null || System.nanoTime()-prior.time > 120_000_000_000L
+                || prior.scale != scale || prior.edge != edge || !hasHomeSwitch() || homeActive()) return false;
+        ticks = counter.getMotorCurrentPosition(ENCODER_PORT);
+        double delta = (ticks-prior.count)*scale;
+        if (Math.abs(delta) > 3) return false;
+        angle = prior.angle + delta;
+        homed = true;
+        return true;
     }
 
-    private double getConfiguredPreload() {
-        double preload = TurretCalibration.SERVO_PRELOAD;
-        return Double.isFinite(preload) ? Math.max(0.0, Math.min(0.020, preload)) : appliedPreload;
+    public boolean isHomed() { return homed; }
+    public boolean isStill() { return stillSince != 0 && lastSample-stillSince >= 120_000_000L; }
+    public boolean isAligned() {
+        return state == State.TRACKING && settledSince != 0 && lastSample-settledSince >= 80_000_000L;
     }
-
-    public void refreshTuningPreload() {
-        if (Double.isFinite(position) && getConfiguredPreload() != appliedPreload) command(position);
-    }
-
-    public double getAppliedPreload() { return appliedPreload; }
+    public int getTicks() { return ticks; }
+    public double getAngleDegrees() { return angle; }
+    public double getVelocity() { return velocity; }
+    public double getErrorDegrees() { return error; }
+    public double getPower() { return power; }
     public State getState() { return state; }
-    public double getTargetAngleRadians() { return target; }
-    public double getCommandedPosition() { return position; }
+    public String getFault() { return fault; }
 }

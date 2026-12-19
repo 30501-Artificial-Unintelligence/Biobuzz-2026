@@ -1,0 +1,31 @@
+# Incremental turret commissioning
+
+Use **Turret Characterization Test** before running an Auto. Auto will seek the reed and hold forward. TeleOp starts with DISABLE_TURRET true for bench work, which leaves PWM off and allows manual aiming. When enabled it homes unless a recent, settled Auto reference still agrees with the count. D-pad left rehomes. D-pad right toggles stationary aim after homing. Aim starts off and SOTM is off.
+
+## Hardware
+
+- Two goBILDA Torque servos programmed and configured as continuous rotation, turretServo and turretServo2. Both receive the same command. Verify they cooperate before loading them.
+- Connect the [ELC V2](https://eastloopcomponents.com/products/elc-encoder-v2) quadrature output to Control Hub motor encoder 0. Confirm motor_one is the motor on that hub and port. Edit ENCODER_MOTOR in TurretCalibration.java if necessary. The port number check cannot distinguish two hubs. ShooterSubsystemFF reads motor_two. The turret only reads the raw controller count, and A sets a software offset.
+- With 48T driving 24T, one servo revolution produces two intermediate turns. The ELC measures intermediate turns directly. With 36T driving 57T, turret degrees per count = ENCODER_SIGN × 360 × 36 / (4000 × 57). This cannot measure play after the intermediate shaft.
+- turretHome is a digital reed switch (active low digital channel or touch sensor). The old -72.50 degree CCW entry is provisional.
+
+## Bench sequence
+
+Clear the full rotation path. D-pad left/right changes modes while X is released. Hold X to run one sequence. Release X or press B to stop. Release X before retrying. A resets the origin and faults while stopped. Re-zero after changing calibration or signs in Panels. Stop if the servos fight, the encoder stays flat or the mechanism binds.
+
+1. PASSIVE leaves PWM off. Face forward, tap A and turn the turret 90 degrees left by hand. Expect about 1583 counts in magnitude and +90 degrees. A full turn is about 6333 counts. Check COUNTS_PER_REV if the scale differs. Flip ENCODER_SIGN if left is negative.
+2. JOG uses JOG_POWER for up to 0.5 s. Start at +0.04. Positive must turn left. Adjust SERVO_SIGN if needed, then check negative. Test both directions before continuing.
+3. FRICTION ramps up and down by 0.005 every 250 ms in both directions. VELOCITY alternates directions at seven levels, 1.25 s driven and 0.75 s neutral. Both use up to 0.15 independently of MAX_POWER. Repeat three times. Compare rising and falling thresholds and check variation with position. Start kS_LEFT and kS_RIGHT conservatively below repeatable breakaway and tune separately. The summary uses 0.5 degrees per plateau as a movement heuristic.
+4. Face forward and tap A again. PID runs TARGET_DEG for 4 s. Try +10 and -10. Tune kP, then kD, with kI initially zero. STEPS commands +10, 0, -10, 0 and repeats for 30, 50, 60, 90 and 180 degrees, 3 s per leg. Targets are relative to A. No trim pulses. Compare final errors against a 3 degree median and 4 degree worst case. Validate with a physical pointer too.
+5. In **Turret Home Test**, face forward and tap A. Slowly sweep through the reed both ways by hand. Repeat to confirm the left CCW entry angle, set HOME_CCW_ENTRY_DEG and re-zero. Hold X to test the automatic CCW search and return. Release to stop. Tune HOME_POWER for reliable slow travel. Check physical forward from several starting positions before enabling match use.
+
+## Logs
+
+Stop the OpMode before copying. From the repo root with ADB connected, run
+
+```
+adb pull /sdcard/FIRST/turret-logs .
+py tools/turret_summary.py turret-logs
+```
+
+The summary processes completed incremental CSVs. Power is the signed servo command after SERVO_SIGN. Open-loop request is before SERVO_SIGN. The voltage column reads the Hub battery sensor. Repeat characterization after changing servos, servo count or gearing.

@@ -119,12 +119,12 @@ public final class TurretTracking {
                 : wrapRadians(Math.atan2(deltaY, deltaX) - wrapRadians(robotHeadingRadians));
         hasValidAim = true;
 
-        turret.setTargetAngleRadians(requestedAngleRadians);
+        turret.trackHomed(requestedAngleRadians);
     }
 
-    /** Reachability only. No physical alignment feedback is available. */
-    public boolean isReachable() {
-        return hasValidAim && turret.getState() == TurretSubsystem.State.TRACKING;
+    /** True only after the measured turret has settled on the requested aim. */
+    public boolean isAligned() {
+        return hasValidAim && turret.isAligned();
     }
 
     public boolean hasValidAim() { return hasValidAim; }
@@ -140,11 +140,7 @@ public final class TurretTracking {
     public double getRequestedAngleRadians() { return requestedAngleRadians; }
     public double getDistanceInches() { return distanceInches; }
 
-    /**
-     * Stops issuing turret commands and clears aim readiness. This does not
-     * disable servo PWM; the servo can still finish/hold its last command.
-     * A subsequent update() resumes automatic tracking.
-     */
+    /** Stop both CR servos and clear aim readiness. */
     public void stop() {
         hasValidAim = false;
         selectedHalf = null;

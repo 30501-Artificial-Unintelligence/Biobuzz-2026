@@ -19,6 +19,7 @@ import org.firstinspires.ftc.teamcode.utils.OpModeStorage;
 
 @Autonomous(name = "ASG Red", group = "Autonomous")
 public class ASGRedAuto extends OpMode {
+    private TurretSubsystem turret;
 
     private Follower follower;
     private IntakeSubsystem_Motor intake;
@@ -114,7 +115,7 @@ public class ASGRedAuto extends OpMode {
     @Override
     public void start() {
         // These paths aim with the chassis. Hold the turret straight ahead.
-        new TurretSubsystem(hardwareMap).setTargetAngleRadians(0.0);
+        turret = new TurretSubsystem(hardwareMap);
 
         // Wait ten seconds after pressing Start.
         // No path, intake, or shooter runs during this delay.
@@ -129,6 +130,8 @@ public class ASGRedAuto extends OpMode {
 
     @Override
     public void loop() {
+        turret.trackHomed(0.0);
+        telemetry.addData("Turret", "%s %.1f deg %s", turret.getState(), turret.getAngleDegrees(), turret.getFault());
         follower.update();
 
         if (shooterEnabled) {
@@ -181,7 +184,7 @@ public class ASGRedAuto extends OpMode {
             // Hold shooting position and wait for RPM.
             // No readiness timeout.
             case 4:
-                if (shooter.isReady()) {
+                if (shooter.isReady() && turret.isAligned()) {
                     intake.feed();
                     stopper.on();
                     setStep(5);
@@ -190,6 +193,14 @@ public class ASGRedAuto extends OpMode {
 
             // Shoot once for 1.5 seconds.
             case 5:
+                // Keep the original shot window, but close the gate if feedback is lost.
+                if (!turret.isAligned()) {
+                    stopper.off();
+                    intake.off();
+                } else if (stepTimer.seconds() < GATE_TIME) {
+                    intake.feed();
+                    stopper.on();
+                }
                 if (stepTimer.seconds() >= GATE_TIME) {
                     stopper.off();
                     intake.startIntake();
@@ -264,6 +275,7 @@ public class ASGRedAuto extends OpMode {
 
     @Override
     public void stop() {
+        if (turret != null) turret.stopAuto();
         OpModeStorage.autonomousEndPose = follower.pose();
 
         shooterEnabled = false;

@@ -20,6 +20,7 @@ import org.firstinspires.ftc.teamcode.utils.OpModeStorage;
 
 @Autonomous(name = "Blue Lower", group = "Autonomous")
 public class BlueLowerAuto extends OpMode {
+    private TurretSubsystem turret;
 
     private Follower follower;
     private IntakeSubsystem_Motor intake;
@@ -96,7 +97,7 @@ public class BlueLowerAuto extends OpMode {
     @Override
     public void start() {
         // These paths aim with the chassis. Hold the turret straight ahead.
-        new TurretSubsystem(hardwareMap).setTargetAngleRadians(0.0);
+        turret = new TurretSubsystem(hardwareMap);
 
         autoTimer.reset();
 
@@ -115,6 +116,8 @@ public class BlueLowerAuto extends OpMode {
 
     @Override
     public void loop() {
+        turret.trackHomed(0.0);
+        telemetry.addData("Turret", "%s %.1f deg %s", turret.getState(), turret.getAngleDegrees(), turret.getFault());
         follower.update();
         shooter.update(true);
 
@@ -148,7 +151,7 @@ public class BlueLowerAuto extends OpMode {
 
             // Wait for both hive readiness and shooter RPM.
             case 1:
-                if (hiveReady && shooter.isReady()) {
+                if (hiveReady && shooter.isReady() && turret.isAligned()) {
                     intake.feed();
                     stopper.on();
                     setStep(2);
@@ -157,6 +160,14 @@ public class BlueLowerAuto extends OpMode {
 
             // Shoot for two seconds, then park.
             case 2:
+                // Keep the original shot window, but close the gate if feedback is lost.
+                if (!turret.isAligned()) {
+                    stopper.off();
+                    intake.off();
+                } else if (stepTimer.seconds() < GATE_TIME) {
+                    intake.feed();
+                    stopper.on();
+                }
                 if (stepTimer.seconds() >= GATE_TIME) {
                     stopper.off();
                     intake.startIntake();
@@ -265,6 +276,7 @@ public class BlueLowerAuto extends OpMode {
 
     @Override
     public void stop() {
+        if (turret != null) turret.stopAuto();
         OpModeStorage.autonomousEndPose = follower.pose();
 
         shooter.stop();
