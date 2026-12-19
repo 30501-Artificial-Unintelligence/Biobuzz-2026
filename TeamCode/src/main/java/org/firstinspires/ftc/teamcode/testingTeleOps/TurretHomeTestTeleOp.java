@@ -69,9 +69,14 @@ public class TurretHomeTestTeleOp extends OpMode {
             telemetry.addLine("Face forward and press A to reset.");
             return;
         }
-        tracker.sample(active, angle, System.nanoTime());
-        telemetry.addLine("PWM off. Turn slowly by hand through switch, then back. A sets forward and clears.");
+        tracker.sample(active, angle, turret.getTicks(), System.nanoTime());
+        telemetry.addLine("PWM off. A resets. Pass reed twice slowly in ONE direction for gear test.");
         telemetry.addLine(tracker.status);
+        telemetry.addData("Pinion configured", "%dT", TurretCalibration.PINION_TEETH);
+        if (Double.isFinite(tracker.turnTicks)) {
+            telemetry.addData("Ticks per turret turn", "%.1f", tracker.turnTicks);
+            telemetry.addData("Pinion estimate", "%.2fT / %s", tracker.teeth, tracker.result());
+        }
         display("Left CCW", tracker.left);
         display("Right CW", tracker.right);
         if (tracker.left != null && tracker.right != null) {
@@ -104,23 +109,58 @@ public class TurretHomeTestTeleOp extends OpMode {
         private boolean started, stable, raw, collecting;
         private long changed;
         private double last, edge, enter, low, high;
+        // Unwrap the raw counter independently of the configured pinion and angle.
+        private int previousTicks, direction;
+        private long totalTicks;
+        private double edgeTicks, entryTicks, previousEntry;
+        double turnTicks = Double.NaN, teeth = Double.NaN;
         Band left, right;
         String status = "Wait outside the switch window";
 
         void clear() {
             started = collecting = false;
             left = right = null;
+            direction = 0;
+            turnTicks = teeth = Double.NaN;
         }
 
-        void sample(boolean active, double angle, long now) {
+        String result() {
+            if (Math.abs(teeth - 35) <= .25) return "35T";
+            if (Math.abs(teeth - 36) <= .25) return "36T";
+            return "Inconclusive. Repeat slowly";
+        }
+
+        private void recordPass(int sign) {
+            // Two adjacent complete passes must cross the same edge in the same direction.
+            if (direction == sign) {
+                turnTicks = Math.abs(entryTicks - previousEntry);
+                teeth = turnTicks > 0
+                        ? (double) TurretCalibration.COUNTS_PER_REV * TurretCalibration.RING_TEETH / turnTicks
+                        : Double.NaN;
+                status = "Gear pass complete. Keep turning to repeat.";
+            } else {
+                turnTicks = teeth = Double.NaN;
+                status = "Continue one full turn for gear, reverse for reed window.";
+            }
+            previousEntry = entryTicks;
+            direction = sign;
+        }
+
+        void sample(boolean active, double angle, int ticks, long now) {
             if (!started) {
                 started = true;
+                previousTicks = ticks;
+                totalTicks = 0;
                 raw = stable = active;
                 last = angle;
                 status = active ? "Move fully outside first" : "Waiting for entry";
                 return;
             }
+            int delta = ticks - previousTicks; // signed rollover
+            previousTicks = ticks;
+            totalTicks += delta;
             if (raw != active) {
+                edgeTicks = totalTicks - delta * .5;
                 raw = active;
                 changed = now;
                 // Bracket the contact edge, not the later debounce confirmation.
@@ -136,6 +176,7 @@ public class TurretHomeTestTeleOp extends OpMode {
             if (stable) {
                 collecting = true;
                 enter = edge;
+                entryTicks = edgeTicks;
                 low = Math.min(enter, angle);
                 high = Math.max(enter, angle);
                 status = "Inside. Continue in the same direction until inactive";
@@ -152,9 +193,11 @@ public class TurretHomeTestTeleOp extends OpMode {
                 } else {
                     if (edge > enter) left = band;
                     else right = band;
-                    status = left != null && right != null ? "Both passes captured"
-                            : "Captured. Reverse through the same window";
+                    recordPass(edge > enter ? 1 : -1);
+                    return;
                 }
+                direction = 0;
+                turnTicks = teeth = Double.NaN;
             }
         }
     }
@@ -164,3 +207,4 @@ public class TurretHomeTestTeleOp extends OpMode {
         if (turret != null) turret.stop();
     }
 }
+

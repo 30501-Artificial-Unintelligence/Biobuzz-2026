@@ -6,14 +6,20 @@ Use **Turret Characterization Test** before running an Auto. Auto will seek the 
 
 - Two goBILDA Torque servos programmed and configured as continuous rotation, turretServo and turretServo2. Both receive the same command. Verify they cooperate before loading them.
 - Connect the [ELC V2](https://eastloopcomponents.com/products/elc-encoder-v2) quadrature output to Control Hub motor encoder 0. Confirm motor_one is the motor on that hub and port. Edit ENCODER_MOTOR in TurretCalibration.java if necessary. The port number check cannot distinguish two hubs. ShooterSubsystemFF reads motor_two. The turret only reads the raw controller count, and A sets a software offset.
-- With 48T driving 24T, one servo revolution produces two intermediate turns. The ELC measures intermediate turns directly. With 36T driving 57T, turret degrees per count = ENCODER_SIGN × 360 × 36 / (4000 × 57). This cannot measure play after the intermediate shaft.
+- With 48T driving 24T, one servo revolution produces two intermediate turns. The ELC measures intermediate turns directly. Turret degrees per count = ENCODER_SIGN × 360 × PINION_TEETH / (4000 × 57). This cannot measure play after the intermediate shaft.
 - turretHome is a digital reed switch (active low digital channel or touch sensor). The old -72.50 degree CCW entry is provisional.
+
+## Check the intermediate pinion before powered tests
+
+In **Turret Home Test** leave X released so PWM stays off. Face forward outside the reed window and tap A. Turn slowly by hand all the way through the reed until inactive. Continue in the same direction through the next complete pass. The test measures raw ticks between the two entries, independent of PINION_TEETH. Keep going for another pass to repeat. Reversing starts a new pair and still measures the other reed direction.
+
+With 4000 counts per encoder turn, a 57T ring and one reed window per turret turn, expect 6514 ticks for 35T or 6333 for 36T. The test labels estimates within 0.25 tooth. If inconclusive, check for missed passes, extra magnets or an incorrect encoder CPR. The test never writes calibration. Set TurretCalibration.PINION_TEETH in Panels to the repeatable result, face forward, tap A and remeasure the reed window. Update the Java default for future restarts.
 
 ## Bench sequence
 
 Clear the full rotation path. D-pad left/right changes modes while X is released. Hold X to run one sequence. Release X or press B to stop. Release X before retrying. A resets the origin and faults while stopped. Re-zero after changing calibration or signs in Panels. Stop if the servos fight, the encoder stays flat or the mechanism binds.
 
-1. PASSIVE leaves PWM off. Face forward, tap A and turn the turret 90 degrees left by hand. Expect about 1583 counts in magnitude and +90 degrees. A full turn is about 6333 counts. Check COUNTS_PER_REV if the scale differs. Flip ENCODER_SIGN if left is negative.
+1. PASSIVE leaves PWM off. Face forward, tap A and turn the turret 90 degrees left by hand. Expect +90 degrees and about 1583 counts in magnitude for 36T or 1629 for 35T. Check COUNTS_PER_REV if the scale differs. Flip ENCODER_SIGN if left is negative.
 2. JOG uses JOG_POWER for up to 0.5 s. Start at +0.04. Positive must turn left. Adjust SERVO_SIGN if needed, then check negative. Test both directions before continuing.
 3. FRICTION ramps up and down by 0.005 every 250 ms in both directions. VELOCITY alternates directions at seven levels, 1.25 s driven and 0.75 s neutral. Both use up to 0.15 independently of MAX_POWER. Repeat three times. Compare rising and falling thresholds and check variation with position. Start kS_LEFT and kS_RIGHT conservatively below repeatable breakaway and tune separately. The summary uses 0.5 degrees per plateau as a movement heuristic.
 4. Face forward and tap A again. PID runs TARGET_DEG for 4 s. Try +10 and -10. Tune kP, then kD, with kI initially zero. STEPS commands +10, 0, -10, 0 and repeats for 30, 50, 60, 90 and 180 degrees, 3 s per leg. Targets are relative to A. No trim pulses. Compare final errors against a 3 degree median and 4 degree worst case. Validate with a physical pointer too.
