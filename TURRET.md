@@ -36,3 +36,13 @@ py tools/turret_summary.py turret-logs
 ```
 
 The summary processes completed incremental CSVs. Power is the signed servo command after SERVO_SIGN. Open-loop request is before SERVO_SIGN. The voltage column reads the Hub battery sensor. Repeat characterization after changing servos, servo count or gearing.
+
+## Turret Tracking Test
+
+Park the chassis. The OpMode simulates target bearings and moves the real turret. It does not use vision, odometry or the shooter. Verify clearance for continuous turns, including wiring. Use the same TurretCalibration values as your step run. Confirm the pinion is set to 35 and tolerance to 2 degrees. The stock branch caps MAX_POWER at 0.25. Use 0.50 only with the matching local controller changes used for the logged steps.
+
+1. Choose a path with D-pad left/right. Set TurretTrackingTest.SPEED_DPS in Panels before starting (15–120, default 30).
+2. Face forward and tap A with X released before each run. Hold X until Done. Release X or press B to abort. The controller stops if tracking falls over 90 degrees behind.
+3. Start with FRONT (0 to +60 to −60 to 0), then REAR (0 to +210 to +150 to +210 to 0, crossing ±180 four times). ORBIT_CCW and ORBIT_CW each circle once. DOUBLE_CCW and DOUBLE_CW each circle twice. Each path ends with one second at forward.
+4. Compare moving time within ±3 degrees, RMS error and worst error at 30, 60 and 90 degrees/s. The last stationary second is excluded. Check the CSV for any reversal during a constant direction orbit. The wraps counter counts target crossings.
+5. Copy /sdcard/FIRST/turret-logs/orbit-*.csv with the same directory pull as above. Plot target_cont_deg against angle_deg for continuous turns. bearing_deg wraps at ±180. error_deg is the shortest signed difference.
