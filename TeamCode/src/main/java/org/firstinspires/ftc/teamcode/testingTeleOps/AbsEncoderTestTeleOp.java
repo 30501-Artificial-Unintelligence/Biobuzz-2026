@@ -19,10 +19,13 @@ public class AbsEncoderTestTeleOp extends OpMode {
     public static volatile double PROFILE_KS_RIGHT = 0.075;
     public static volatile double PROFILE_MAX_POWER = 0.10;
     public static volatile double PROFILE_TOLERANCE_DEG = 1.0;
+    public static volatile boolean PROFILE_ADAPTIVE_TRIM = true;
+    // Fixed pulse fallback when adaptive trim is disabled.
     public static volatile double PROFILE_TRIM_MS = 35;
-    public static volatile double PROFILE_TRIM_DEG = 5;
+    public static volatile double PROFILE_TRIM_DEG = 7;
 
     static void configureProfile(TurretSubsystem turret) {
+        turret.setAdaptiveTrim(PROFILE_ADAPTIVE_TRIM);
         turret.setProfileTuning(PROFILE_KS_LEFT, PROFILE_KS_RIGHT, PROFILE_MAX_POWER,
                 PROFILE_TOLERANCE_DEG, PROFILE_TRIM_MS, PROFILE_TRIM_DEG);
     }
@@ -73,6 +76,10 @@ public class AbsEncoderTestTeleOp extends OpMode {
         if (USE_PROFILE && turret.getState() == TurretSubsystem.State.TRACKING) {
             telemetry.addData("Profile deg / deg/s", "%.2f / %.1f",
                     turret.getReferenceDegrees(), turret.getReferenceSpeed());
+            if (PROFILE_ADAPTIVE_TRIM) {
+                telemetry.addData("Adaptive trim requested / applied ms", "%d / %.1f",
+                        turret.getTrimRequestedMs(), turret.getTrimAppliedMs());
+            }
             telemetry.addData("Filtered deg/s / trim pulses", "%.1f / %d",
                     turret.getFilteredSpeed(), turret.getTrimCount());
         }
