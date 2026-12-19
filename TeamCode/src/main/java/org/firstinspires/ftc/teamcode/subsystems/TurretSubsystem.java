@@ -85,6 +85,8 @@ public final class TurretSubsystem {
 
     public void stop() {
         disablePwm();
+        resetMove();
+        stillSince = 0;
         trimActive = false;
         if (searching) {
             // A cancelled search has no absolute heading. Discard its temporary origin.
@@ -215,34 +217,186 @@ public final class TurretSubsystem {
         return hasHomeSwitch() && ((touch != null ? touch.isPressed() : !digital.getState()) != INVERT_HOME_SWITCH);
     }
 
-    /** Nonblocking match entry point. Call once per loop. stop() requires a fresh home. */
-    public void trackHomed(double radians) {
+    // Single-use Auto handoff in RC process memory. Never persist an encoder turn across a reboot.
+    private static final class Home {
+        final double volts, degrees, edge;
+        final int encoderDirection, servoDirection;
+        final boolean inverted;
+        Home(TurretSubsystem t) {
+            volts = t.lastValidVolts;
+            degrees = t.angle;
+            edge = t.edgeReference;
+            encoderDirection = t.encoderSign;
+            servoDirection = t.driveSign;
+            inverted = t.invertAtStart;
+        }
+    }
+    private static final java.util.concurrent.atomic.AtomicReference<Home> autoHome =
+            new java.util.concurrent.atomic.AtomicReference<>();
+    private final Home priorAuto = autoHome.getAndSet(null);
+    private boolean triedAuto;
+
+    public void stopAuto() {
+        boolean safe = homed && initialized && isAligned() && !isSampleRejected()
+                && Math.abs(angle) <= 4 && System.nanoTime()-lastSample < 120_000_000L;
+        autoHome.set(safe ? new Home(this) : null);
+        stop();
+    }
+
+    /** Only call at TeleOp start, before issuing any motor commands. */
+    public boolean resumeAutoHome() {
+        if (triedAuto) return false;
+        triedAuto = true;
+        Home h = priorAuto;
+        if (h == null || !hasHomeSwitch() || homeActive() || h.encoderDirection != ENCODER_SIGN
+                || h.servoDirection != SERVO_SIGN || h.edge != HOME_CCW_ENTRY_DEG
+                || h.inverted != INVERT_HOME_SWITCH) return false;
+        double volts = encoder.getVoltage();
+        double delta = unwrapDegrees(volts, h.volts, ENCODER_SIGN, 0);
+        if (!Double.isFinite(delta) || Math.abs(delta) > 3) return false;
+        zero = h.volts;
+        offset = h.degrees;
+        angle = offset + delta;
+        driveSign = h.servoDirection;
+        encoderSign = h.encoderDirection;
+        edgeReference = h.edge;
+        invertAtStart = h.inverted;
+        rawSampleVolts = lastValidVolts = volts;
+        lastSample = System.nanoTime();
+        initialized = homed = true;
+        return true;
+    }
+
+    private static final double AIM_DEG = 4;
+    private long stillSince, cutAt, driveStart;
+    private boolean latched, cut;
+    private double goal, from, direction, distance, smooth;
+    private void resetMove() {
+        latched = cut = false;
+        settledSince = cutAt = driveStart = watchStart = 0;
+        smooth = 0;
+    }
+    public boolean isHomed() { return homed; }
+    public boolean isStill() {
+        return !isSampleRejected() && stillSince != 0 && lastSample-stillSince >= 120_000_000L;
+    }
+    public void requestHome() {
+        stop();
+        initialized = false;
+        rejectionStreak = 0;
+        state = State.DISABLED;
+        fault = "";
+    }
+
+    // Tracking off keeps the turn count alive and leaves PWM off after homing.
+    public void idleHomed() { matchUpdate(false, 0); }
+    public void trackHomed(double radians) { matchUpdate(Double.isFinite(radians), radians); }
+
+    private void matchUpdate(boolean aim, double radians) {
         long now = System.nanoTime();
         if (state == State.FAULT) return;
-        if (!Double.isFinite(radians)) { stop(); return; }
         if (!homed && !returning) {
             seekReference(now);
             return;
         }
-        if (!sample(now)) return;
-        if (returning) {
-            if (now - started > 6_000_000_000L) { fail("Forward return timed out"); return; }
-            control(0, now, false);
-            if (state == State.FAULT) return;
-            if (isAligned()) {
-                returning = false;
-                homed = true;
-                settledSince = 0; // Require a fresh settle at the actual match target.
-            }
-            state = State.RETURNING;
+        if (driveSign != SERVO_SIGN || invertAtStart != INVERT_HOME_SWITCH || edgeReference != HOME_CCW_ENTRY_DEG) {
+            fail("Homing settings changed");
             return;
         }
-        control(radians, now, false);
+        if (!aim && !returning) {
+            if (latched) stillSince = 0;
+            disablePwm();
+            resetMove();
+            state = State.DISABLED;
+            error = Double.NaN;
+        }
+        if (!sample(now)) {
+            stillSince = settledSince = 0;
+            // As in readEncoder, tolerate a brief wrap glitch during long travel.
+            // Stop promptly on short timed moves, near cutoff, or on sustained faults.
+            if (latched && !cut && state != State.FAULT && (distance <= 12
+                    || distance-(angle-from)*direction < 40 || now-lastSample >= 20_000_000L)) {
+                disablePwm();
+                cut = true;
+                cutAt = now;
+            }
+            return;
+        }
+        if (Math.abs(filteredSpeed) >= 5) stillSince = 0;
+        else if (stillSince == 0) stillSince = now;
+        if (returning) {
+            if (now-started > 6_000_000_000L) { fail("Forward return timed out"); return; }
+            state = State.RETURNING;
+            if (!latched && (now-started < 200_000_000L || !isStill())) return;
+            singleMove(0, now);
+            if (state == State.FAULT || !cut || !isStill() || now-cutAt < 250_000_000L) return;
+            if (Math.abs(error) > AIM_DEG) { fail("Forward miss >4 deg. Rehome"); return; }
+            homed = true;
+            returning = false;
+            // A forward request from Auto must not nudge after the homing return.
+            if (!aim) resetMove();
+            disablePwm();
+            state = State.DISABLED;
+            return;
+        }
+        if (!aim) return;
+        state = State.TRACKING;
+        double target = Math.toDegrees(radians);
+        if (!Double.isFinite(target)) { fail("Invalid target"); return; }
+        // Only a materially different bearing can launch a new move. No trim on a fixed goal.
+        if (latched && cut && now-cutAt >= 250_000_000L && isStill()
+                && Math.abs(Math.IEEEremainder(target-goal,360)) > AIM_DEG) resetMove();
+        singleMove(target, now);
+    }
+
+    /** Same single drive and braking model as NO_TRIM. Always check the live goal before feeding. */
+    private void singleMove(double target, long now) {
+        error = Math.IEEEremainder(target-angle,360);
+        if (!latched) {
+            if (!isStill()) return;
+            latched = true;
+            from = angle;
+            goal = target;
+            distance = Math.abs(error);
+            direction = Math.signum(error);
+            driveStart = now;
+            cut = distance <= 1;
+            if (cut) cutAt = now;
+        }
+        if (cut) {
+            if (!isStill() || Math.abs(error) > AIM_DEG || now-cutAt < 200_000_000L) settledSince = 0;
+            else if (settledSince == 0) settledSince = now;
+            return;
+        }
+        double seconds = (now-driveStart)*1e-9;
+        double moved = (angle-from)*direction;
+        if (!(MAX_POWER >= .10 && MAX_POWER <= 1) || seconds > 1.8 || moved < -5
+                || (seconds > .45 && moved < .5)) {
+            fail("Check turret motion, power limit and direction");
+            return;
+        }
+        smooth += dt/(.025+dt)*(direction*filteredSpeed-smooth);
+        double cruise = direction > 0 ? 302 : 278;
+        double v = Math.max(0,Math.min(cruise,smooth));
+        double coast = direction > 0 ? .112 : .105;
+        double predicted = moved + coast*(v + 75*Math.min(1,seconds/.16)*(1-v/cruise));
+        double duration = distance <= 5 ? .090*Math.sqrt(distance/5) : .090+.038*(distance-5)/5;
+        boolean small = distance <= 12;
+        if (moved >= distance || (small ? seconds >= duration : predicted >= distance)) {
+            cut = true;
+            cutAt = now;
+            stillSince = 0;
+            guardedDrive(0,driveSign,now,false);
+            return;
+        }
+        double power = small ? (direction > 0 ? .065 : .075) : .10;
+        guardedDrive(direction*power,driveSign,now,false);
     }
 
     private void seekReference(long now) {
         if (!hasHomeSwitch()) { fail("Missing digital turretHome"); return; }
-        double speed = Math.min(MAX_POWER, HOME_POWER);
+        // The switch window is only 5.6 degrees wide. Cap search speed at the tested low CCW drive.
+        double speed = Math.min(.070, Math.min(MAX_POWER, HOME_POWER));
         if (!(speed > 0 && speed <= 0.25 && MAX_POWER <= 1
                 && (SERVO_SIGN == 1 || SERVO_SIGN == -1) && Double.isFinite(HOME_CCW_ENTRY_DEG))) {
             fail("Check home power, angle and signs");
@@ -284,11 +438,13 @@ public final class TurretSubsystem {
         state = armed ? State.SEEKING : State.CLEARING;
         // If already inside, clear CCW and continue to the next CCW entry.
         // Stop while confirming contact so a narrow pulse isn't driven through.
-        if (armed && active && stable) {
+        if (armed && active && now-changed >= 8_000_000L) {
             offset = edgeReference - entry;
             angle += offset;
             searching = false;
             returning = true;
+            stillSince = 0;
+            resetMove();
             started = now;
             watchStart = 0;
             state = State.RETURNING;
@@ -652,4 +808,3 @@ public final class TurretSubsystem {
     public double getVoltage() { return encoder.getVoltage(); }
     public double getZero() { return zero; }
 }
-

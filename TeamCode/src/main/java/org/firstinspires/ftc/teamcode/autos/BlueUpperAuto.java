@@ -286,7 +286,7 @@ public class BlueUpperAuto extends OpMode {
 
     @Override
     public void stop() {
-        if (turret != null) turret.stop();
+        if (turret != null) turret.stopAuto();
         OpModeStorage.autonomousEndPose = follower.pose();
 
         shooter.stop();
