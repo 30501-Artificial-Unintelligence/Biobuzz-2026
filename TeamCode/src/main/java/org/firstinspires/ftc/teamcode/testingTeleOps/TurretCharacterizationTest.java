@@ -17,7 +17,7 @@ import static org.firstinspires.ftc.teamcode.testingTeleOps.AbsEncoderTestTeleOp
 /** Hold X for one automatic sequence. No movement in init or while selecting a test. */
 @TeleOp(name = "Turret Characterization Test", group = "Test")
 public class TurretCharacterizationTest extends OpMode {
-    private enum Mode { FRICTION, VELOCITY, STEP }
+    private enum Mode { FRICTION, VELOCITY, STEP, PULSE }
     private enum Phase { REST, UP, DOWN, RUN, COAST, ZERO, STEP, RETURN }
     // Only ZERO/RETURN may park slightly off center. STEP always uses the measured origin.
     private static final double PARK_TOLERANCE_DEG = 2.0;
@@ -26,6 +26,11 @@ public class TurretCharacterizationTest extends OpMode {
     private boolean measuringBaseline;
     private static final int[] POWERS = {50, 60, 70, 80, 100, 120, 150, 200}; // thousandths
     private static final int[] ANGLES = {5, 10, 30, 45, 60, 90, 135, 180};
+    private static final int[] PULSE_MS = {40, 50, 60, 70, 80, 90, 100, 120};
+    private static final int PULSE_REPS = 5;
+    private long pulseStart;
+    private double appliedMs;
+    private int pulseMs() { return PULSE_MS[index / (2 * PULSE_REPS)]; }
     private Mode mode = Mode.FRICTION;
     private Phase phase;
     private TurretSubsystem turret;
@@ -51,16 +56,21 @@ public class TurretCharacterizationTest extends OpMode {
             csv.write("time_ms,attempt,mode,trial,rep,direction,phase,phase_ms,target_deg,actual_deg,"
                     + "velocity_deg_s,power,voltage,error_deg,encoder_v,zero_v,request,profile,"
                     + "reference_deg,reference_deg_s,kp,ki,kd,kv,ks_left,ks_right,max_power,"
-                    + "max_deg_s,accel_deg_s2,servo_sign,encoder_sign,tolerance_deg,raw_v,rejected,reject_count,filtered_deg_s,trim_count,trim_ms,trim_deg,event\n");
+                    + "max_deg_s,accel_deg_s2,servo_sign,encoder_sign,tolerance_deg,raw_v,rejected,reject_count,filtered_deg_s,trim_count,trim_ms,trim_deg,pulse_ms,applied_ms,event\n");
             csv.flush();
         } catch (IOException e) { logError(e); }
         telemetry.addLine(status);
     }
 
-    private int count() { return mode == Mode.FRICTION ? 10 : mode == Mode.VELOCITY ? POWERS.length*2 : ANGLES.length*6; }
+    private int count() {
+        if (mode == Mode.PULSE) return PULSE_MS.length * 2 * PULSE_REPS;
+        return mode == Mode.FRICTION ? 10 : mode == Mode.VELOCITY ? POWERS.length*2 : ANGLES.length*6; }
     private int direction() { return index % 2 == 0 ? 1 : -1; }
-    private int rep() { return mode == Mode.STEP ? index/2%3 + 1 : mode == Mode.FRICTION ? index/2 + 1 : 1; }
+    private int rep() {
+        if (mode == Mode.PULSE) return index / 2 % PULSE_REPS + 1;
+        return mode == Mode.STEP ? index/2%3 + 1 : mode == Mode.FRICTION ? index/2 + 1 : 1; }
     private double request() {
+        if (mode == Mode.PULSE) return direction() > 0 ? leftKs : -rightKs;
         if (mode == Mode.STEP) return direction() * ANGLES[index/6];
         return direction() * (mode == Mode.VELOCITY ? POWERS[index/2] : level) / 1000.0;
     }
@@ -79,7 +89,9 @@ public class TurretCharacterizationTest extends OpMode {
                     if (!x && a && !wasA) status = turret.saveForward() ? "Forward saved" : "Invalid zero";
                     turret.observe();
                     if (!x && ((right && !wasRight) || (left && !wasLeft))) {
-                        mode = Mode.values()[(mode.ordinal() + (right ? 1 : 2)) % 3];
+                        Mode[] modes = Mode.values();
+                        mode = modes[(mode.ordinal() + (right ? 1 : modes.length - 1)) % modes.length];
+                        result = "";
                         index = 0;
                         status = "Ready";
                     }
@@ -92,11 +104,14 @@ public class TurretCharacterizationTest extends OpMode {
         wasX=x; wasA=a; wasB=b; wasLeft=left; wasRight=right; wasY=y;
         telemetry.addData("Test / trial", "%s %d/%d", mode, Math.min(index+1,count()), count());
         telemetry.addLine("D-pad L/R selects. Hold X to run. Release or B stops. Y resets sequence.");
-        telemetry.addLine(mode == Mode.STEP ? "Relative steps. Wait for a still baseline near forward."
+        telemetry.addLine(mode == Mode.PULSE ? "Open-loop kS pulses. Clear full rotation."
+                : mode == Mode.STEP ? "Relative steps. Wait for a still baseline near forward."
                 : "Open loop, independent of MAX_POWER. Up to 0.20. Clear full rotation.");
         telemetry.addLine(status);
         if (running && measuringBaseline) telemetry.addLine("Neutral: measuring stationary baseline");
-        if (running && mode == Mode.STEP) {
+        if (running && mode == Mode.PULSE) {
+            telemetry.addData("Phase / ms / power", "%s / %d / %.3f", phase, pulseMs(), request());
+        } else if (running && mode == Mode.STEP) {
             telemetry.addData("Phase / target deg", "%s / %.2f", phase,
                     phase == Phase.STEP ? stepOrigin + request() : zero);
         } else if (running) telemetry.addData("Phase / request", "%s / %.3f", phase, request());
@@ -118,6 +133,10 @@ public class TurretCharacterizationTest extends OpMode {
         kp = PROFILE_KP; kd = PROFILE_KD; kv = PROFILE_KV;
         leftKs = PROFILE_KS_LEFT; rightKs = PROFILE_KS_RIGHT;
         profileLimit = PROFILE_MAX_POWER; tolerance = PROFILE_TOLERANCE_DEG;
+        if (mode == Mode.PULSE && !(leftKs > 0 && leftKs <= 0.10 && rightKs > 0 && rightKs <= 0.10)) {
+            status = "PULSE requires both PROFILE_KS values in (0, 0.10].";
+            return;
+        }
         trimMs = PROFILE_TRIM_MS; trimDeg = PROFILE_TRIM_DEG;
         signAtStart = SERVO_SIGN;
         zero = 360 * Math.rint(turret.getAngleDegrees()/360);
@@ -128,6 +147,8 @@ public class TurretCharacterizationTest extends OpMode {
     }
 
     private void nextTrial(long now) {
+        pulseStart = 0;
+        appliedMs = Double.NaN;
         attempt++;
         level = 20;
         restAngle = turret.getAngleDegrees();
@@ -156,6 +177,24 @@ public class TurretCharacterizationTest extends OpMode {
             target = phase == Phase.STEP ? stepOrigin + request() : zero;
             if (measuringBaseline) turret.characterizePower(0);
             else turret.characterizeStep(target, profile, vmax, accel, kp, kd, kv);
+        } else if (mode == Mode.PULSE && phase == Phase.RUN) {
+            // Timestamp the software command edges. Physical PWM timing may differ.
+            boolean end = pulseStart != 0 && now - pulseStart >= pulseMs() * 1_000_000L;
+            turret.characterizePower(end ? 0 : request());
+            long edge = System.nanoTime();
+            if (turret.isSampleRejected() && turret.getState() != TurretSubsystem.State.FAULT) {
+                // An ignored sample can defer a power change. Never leave a pulse running.
+                finish("PULSE_SAMPLE_REJECTED");
+                return;
+            }
+            if (end) {
+                appliedMs = (edge - pulseStart) * 1e-6;
+                change(Phase.COAST, now);
+            } else if (pulseStart == 0) {
+                pulseStart = edge;
+                restAngle = turret.getAngleDegrees();
+                phaseNs = now;
+            }
         } else {
             turret.characterizePower(phase == Phase.REST || phase == Phase.COAST ? 0 : request());
         }
@@ -184,6 +223,7 @@ public class TurretCharacterizationTest extends OpMode {
         double stable = stableNs == 0 ? 0 : (now-stableNs)*1e-9;
         write(now, target, "");
         if (mode != Mode.STEP && (angle-restAngle)*direction() < -5) { finish("REVERSED"); return; }
+        if (mode == Mode.PULSE && Math.abs(angle-restAngle) > 60) { finish("EXCESS_TRAVEL"); return; }
         if (mode == Mode.STEP && Math.abs(angle-zero)>220) { finish("EXCESS_TRAVEL"); return; }
         switch (phase) {
             case REST:
@@ -214,10 +254,16 @@ public class TurretCharacterizationTest extends OpMode {
                 }
                 break;
             case RUN:
-                if (elapsed >= 1.25) change(Phase.COAST, now);
+                if (mode == Mode.VELOCITY && elapsed >= 1.25) change(Phase.COAST, now);
                 break;
             case COAST:
-                if (elapsed >= .65 && stable >= .3) complete(now);
+                if (elapsed >= .65 && stable >= .3) {
+                    if (mode == Mode.PULSE) {
+                        result = pulseMs() + " ms (" + Math.round(appliedMs) + " actual cmd), delta "
+                                + Math.round((angle-restAngle)*100)/100.0 + " deg";
+                    }
+                    complete(now);
+                }
                 else if (elapsed > 2.5) finish("STILL_MOVING");
                 break;
             case ZERO:
@@ -269,13 +315,14 @@ public class TurretCharacterizationTest extends OpMode {
                 + "," + (measuringBaseline ? Double.NaN : profile ? turret.getReferenceDegrees() : target)
                 + "," + (profile && !measuringBaseline ? turret.getReferenceSpeed() : Double.NaN)
                 + "," + (profile ? kp : kP) + "," + (profile ? 0 : kI) + "," + (profile ? kd : kD)
-                + "," + (profile ? kv : 0) + "," + (profile ? leftKs : kS_LEFT) + "," + (profile ? rightKs : kS_RIGHT)
+                + "," + (profile ? kv : 0) + "," + (profile || mode == Mode.PULSE ? leftKs : kS_LEFT) + "," + (profile || mode == Mode.PULSE ? rightKs : kS_RIGHT)
                 + "," + (profile ? Math.min(profileLimit, MAX_POWER) : MAX_POWER)
                 + "," + vmax + "," + accel + "," + SERVO_SIGN + "," + ENCODER_SIGN
                 + "," + (profile ? (phase == Phase.STEP ? tolerance : PARK_TOLERANCE_DEG) : TOLERANCE_DEG) + "," + turret.getRawSampleVolts()
                 + "," + turret.isSampleRejected() + "," + turret.getRejectedSamples()
                 + "," + turret.getFilteredSpeed() + "," + (profile ? turret.getTrimCount() : 0)
-                + "," + trimMs + "," + trimDeg + "," + event + "\n");
+                + "," + trimMs + "," + trimDeg + "," + (mode == Mode.PULSE ? pulseMs() : 0)
+                + "," + appliedMs + "," + event + "\n");
     }
 
     private void finish(String event) throws IOException {
