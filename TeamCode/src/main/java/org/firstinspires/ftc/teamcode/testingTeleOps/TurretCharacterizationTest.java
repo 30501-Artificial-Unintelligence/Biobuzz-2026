@@ -21,6 +21,9 @@ public class TurretCharacterizationTest extends OpMode {
     private enum Phase { REST, UP, DOWN, RUN, COAST, ZERO, STEP, RETURN }
     // Only ZERO/RETURN may park slightly off center. STEP always uses the measured origin.
     private static final double PARK_TOLERANCE_DEG = 2.0;
+    // Keep starts local to forward, without requiring the servos to overcome stiction.
+    private static final double BASELINE_WINDOW_DEG = 10;
+    private boolean measuringBaseline;
     private static final int[] POWERS = {50, 60, 70, 80, 100, 120, 150, 200}; // thousandths
     private static final int[] ANGLES = {5, 10, 30, 45, 60, 90, 135, 180};
     private Mode mode = Mode.FRICTION;
@@ -89,9 +92,10 @@ public class TurretCharacterizationTest extends OpMode {
         wasX=x; wasA=a; wasB=b; wasLeft=left; wasRight=right; wasY=y;
         telemetry.addData("Test / trial", "%s %d/%d", mode, Math.min(index+1,count()), count());
         telemetry.addLine("D-pad L/R selects. Hold X to run. Release or B stops. Y resets sequence.");
-        telemetry.addLine(mode == Mode.STEP ? "Park within 2 deg. Steps start from the measured angle."
+        telemetry.addLine(mode == Mode.STEP ? "Relative steps. Wait for a still baseline near forward."
                 : "Open loop, independent of MAX_POWER. Up to 0.20. Clear full rotation.");
         telemetry.addLine(status);
+        if (running && measuringBaseline) telemetry.addLine("Neutral: measuring stationary baseline");
         if (running && mode == Mode.STEP) {
             telemetry.addData("Phase / target deg", "%s / %.2f", phase,
                     phase == Phase.STEP ? stepOrigin + request() : zero);
@@ -134,6 +138,7 @@ public class TurretCharacterizationTest extends OpMode {
         phase = next;
         phaseNs = now;
         phaseAngle = turret.getAngleDegrees();
+        measuringBaseline = next == Phase.ZERO && Math.abs(phaseAngle-zero) <= BASELINE_WINDOW_DEG;
         if (next == Phase.STEP) stepOrigin = phaseAngle;
         if (profile) {
             turret.setProfileTuning(leftKs, rightKs, profileLimit,
@@ -149,7 +154,8 @@ public class TurretCharacterizationTest extends OpMode {
         double target = Double.NaN;
         if (mode == Mode.STEP) {
             target = phase == Phase.STEP ? stepOrigin + request() : zero;
-            turret.characterizeStep(target, profile, vmax, accel, kp, kd, kv);
+            if (measuringBaseline) turret.characterizePower(0);
+            else turret.characterizeStep(target, profile, vmax, accel, kp, kd, kv);
         } else {
             turret.characterizePower(phase == Phase.REST || phase == Phase.COAST ? 0 : request());
         }
@@ -170,8 +176,9 @@ public class TurretCharacterizationTest extends OpMode {
         double residual = Math.abs(target-angle);
         boolean stationary = Math.abs(speed)<5;
         double allowed = phase == Phase.STEP ? (profile ? tolerance : 1) : PARK_TOLERANCE_DEG;
-        boolean settled = stationary && (mode != Mode.STEP ||
-                (residual <= allowed && (!profile || turret.getReferenceDegrees() == target)));
+        boolean referenceDone = !profile || turret.getReferenceDegrees() == target;
+        boolean settled = stationary && (mode != Mode.STEP || (measuringBaseline
+                ? residual <= BASELINE_WINDOW_DEG : residual <= allowed && referenceDone));
         if (!settled) stableNs = 0;
         else if (stableNs == 0) stableNs = now;
         double stable = stableNs == 0 ? 0 : (now-stableNs)*1e-9;
@@ -215,12 +222,22 @@ public class TurretCharacterizationTest extends OpMode {
                 break;
             case ZERO:
             case RETURN:
+                // Still command a real return. If it stalls near zero, switch to neutral
+                // and measure a stationary baseline before accepting an offset.
+                if (!measuringBaseline && referenceDone && stationary && elapsed >= 1.5
+                        && residual > PARK_TOLERANCE_DEG && residual <= BASELINE_WINDOW_DEG) {
+                    measuringBaseline = true;
+                    stableNs = 0;
+                    turret.stop();
+                    break;
+                }
                 if (stable >= .35) {
+                    write(now, target, phase == Phase.ZERO ? "BASELINE" : "RETURN_END");
                     if (phase == Phase.ZERO) {
                         turret.stop();
                         change(Phase.STEP, now);
                     } else complete(now);
-                } else if (elapsed > 6) finish("ZERO_TIMEOUT");
+                } else if (elapsed > 6) finish(phase == Phase.ZERO ? "ZERO_TIMEOUT" : "RETURN_TIMEOUT");
                 break;
             case STEP:
                 peak = Math.max(peak, (angle-target)*direction());
@@ -249,8 +266,8 @@ public class TurretCharacterizationTest extends OpMode {
                 + "," + direction() + "," + phase + "," + (now-phaseNs)/1e6 + "," + target + "," + angle
                 + "," + turret.getVelocityDegSec() + "," + turret.getPower() + "," + volts + "," + (target-angle)
                 + "," + turret.getSampledVoltage() + "," + turret.getZero() + "," + request() + "," + profile
-                + "," + (profile ? turret.getReferenceDegrees() : target)
-                + "," + (profile ? turret.getReferenceSpeed() : Double.NaN)
+                + "," + (measuringBaseline ? Double.NaN : profile ? turret.getReferenceDegrees() : target)
+                + "," + (profile && !measuringBaseline ? turret.getReferenceSpeed() : Double.NaN)
                 + "," + (profile ? kp : kP) + "," + (profile ? 0 : kI) + "," + (profile ? kd : kD)
                 + "," + (profile ? kv : 0) + "," + (profile ? leftKs : kS_LEFT) + "," + (profile ? rightKs : kS_RIGHT)
                 + "," + (profile ? Math.min(profileLimit, MAX_POWER) : MAX_POWER)
