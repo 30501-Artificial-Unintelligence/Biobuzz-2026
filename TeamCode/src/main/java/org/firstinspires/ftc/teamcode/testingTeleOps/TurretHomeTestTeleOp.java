@@ -12,7 +12,8 @@ import org.firstinspires.ftc.teamcode.subsystems.TurretSubsystem;
 public class TurretHomeTestTeleOp extends OpMode {
     private TurretSubsystem turret;
     private final Tracker tracker = new Tracker();
-    private boolean inverted, previousA, previousX, blocked;
+    private boolean forwardSet, previousA, previousX, blocked;
+    private int forwardTicks;
     @Override
     public void init() {
         turret = new TurretSubsystem(hardwareMap);
@@ -20,7 +21,7 @@ public class TurretHomeTestTeleOp extends OpMode {
 
     @Override
     public void init_loop() {
-        telemetry.addLine("PWM off. After Start, hold X to home CCW. Release to stop.");
+        telemetry.addLine("PWM off. After Start, face forward and tap A for zero.");
         if (!turret.hasHomeSwitch()) missingSwitch();
         else telemetry.addData("Home active", turret.homeActive());
     }
@@ -35,9 +36,20 @@ public class TurretHomeTestTeleOp extends OpMode {
             missingSwitch();
             return;
         }
+        boolean reset = gamepad1.a && !previousA;
+        previousA = gamepad1.a;
         if (!gamepad1.x) blocked = false;
-        if (gamepad1.b) blocked = true;
-        if (gamepad1.x && !blocked) {
+        if (gamepad1.b || gamepad1.a || !forwardSet) blocked = true;
+
+        if (reset) {
+            // Only a new A press can define forward. Never reset the shared motor port.
+            turret.zeroForTest();
+            forwardTicks = turret.getTicks();
+            tracker.clear();
+            forwardSet = true;
+            previousX = false;
+        }
+        if (forwardSet && gamepad1.x && !blocked) {
             if (!previousX) turret.requestHome();
             previousX = true;
             tracker.clear();
@@ -49,17 +61,20 @@ public class TurretHomeTestTeleOp extends OpMode {
             telemetry.addData("Forward settled", turret.isAligned());
             return;
         }
-        if (previousX) turret.stop();
-        previousX = false;
-        turret.observe();
-        boolean invert = TurretCalibration.INVERT_HOME_SWITCH;
-        if ((gamepad1.a && !previousA) || invert != inverted) {
-            tracker.clear();
-            turret.zeroForTest();
+        if (previousX) {
+            // Automatic homing uses a separate reed reference. Require a fresh
+            // manual zero before collecting another passive data set.
+            turret.stop();
+            previousX = false;
+            forwardSet = false;
         }
-        telemetry.addData("Encoder ticks", turret.getTicks());
-        inverted = invert;
-        previousA = gamepad1.a;
+        if (!forwardSet) {
+            telemetry.addLine("PWM off. Face turret forward and tap A to set 0 deg.");
+            telemetry.addData("Home active", turret.homeActive());
+            return;
+        }
+        turret.observe();
+        telemetry.addData("Ticks from A / raw", "%d / %d", turret.getTicks()-forwardTicks, turret.getTicks());
         boolean active = turret.homeActive();
         double angle = turret.getAngleDegrees();
         telemetry.addData("Home active / turret deg", "%b / %.2f", active, angle);
@@ -70,9 +85,10 @@ public class TurretHomeTestTeleOp extends OpMode {
             return;
         }
         tracker.sample(active, angle, turret.getTicks(), System.nanoTime());
-        telemetry.addLine("PWM off. A resets. Pass reed twice slowly in ONE direction for gear test.");
+        telemetry.addLine("PWM off. A sets forward. Turn slowly in ONE direction. X runs auto home.");
         telemetry.addLine(tracker.status);
         telemetry.addData("Pinion configured", "%dT", TurretCalibration.PINION_TEETH);
+        telemetry.addData("Extra reed passes ignored", tracker.ignored);
         if (Double.isFinite(tracker.turnTicks)) {
             telemetry.addData("Ticks per turret turn", "%.1f", tracker.turnTicks);
             telemetry.addData("Pinion estimate", "%.2fT / %s", tracker.teeth, tracker.result());
@@ -111,6 +127,7 @@ public class TurretHomeTestTeleOp extends OpMode {
         private double last, edge, enter, low, high;
         // Unwrap the raw counter independently of the configured pinion and angle.
         private int previousTicks, direction;
+        int ignored;
         private long totalTicks;
         private double edgeTicks, entryTicks, previousEntry;
         double turnTicks = Double.NaN, teeth = Double.NaN;
@@ -119,6 +136,8 @@ public class TurretHomeTestTeleOp extends OpMode {
 
         void clear() {
             started = collecting = false;
+            status = "Waiting for first entry";
+            ignored = 0;
             left = right = null;
             direction = 0;
             turnTicks = teeth = Double.NaN;
@@ -130,17 +149,27 @@ public class TurretHomeTestTeleOp extends OpMode {
             return "Inconclusive. Repeat slowly";
         }
 
-        private void recordPass(int sign) {
-            // Two adjacent complete passes must cross the same edge in the same direction.
-            if (direction == sign) {
-                turnTicks = Math.abs(entryTicks - previousEntry);
-                teeth = turnTicks > 0
-                        ? (double) TurretCalibration.COUNTS_PER_REV * TurretCalibration.RING_TEETH / turnTicks
-                        : Double.NaN;
-                status = "Gear pass complete. Keep turning to repeat.";
-            } else {
+        private void recordPass(Band band) {
+            int sign = band.exit > band.enter ? 1 : -1;
+            double numerator = (double) TurretCalibration.COUNTS_PER_REV * TurretCalibration.RING_TEETH;
+            double span = Math.abs(entryTicks - previousEntry);
+            if (direction == sign && span < .90 * numerator / 36) {
+                // A second reed window can follow the first by only ~108 ticks.
+                // Keep the first edge, its band and the last completed measurement.
+                ignored++;
+                status = "Extra pass ignored. Continue in the same direction.";
+                return;
+            }
+            if (sign > 0) left = band;
+            else right = band;
+            if (direction != sign || span > 1.10 * numerator / 35) {
                 turnTicks = teeth = Double.NaN;
-                status = "Continue one full turn for gear, reverse for reed window.";
+                status = direction == sign ? "Missed turn. New start captured. Continue."
+                        : "Continue one full turn for gear, reverse for reed window.";
+            } else {
+                turnTicks = span;
+                teeth = numerator / span;
+                status = "Gear pass complete. Keep turning to repeat.";
             }
             previousEntry = entryTicks;
             direction = sign;
@@ -191,9 +220,7 @@ public class TurretHomeTestTeleOp extends OpMode {
                 } else if (band.width >= 180) {
                     status = "Wide window. Check INVERT_HOME_SWITCH and repeat";
                 } else {
-                    if (edge > enter) left = band;
-                    else right = band;
-                    recordPass(edge > enter ? 1 : -1);
+                    recordPass(band);
                     return;
                 }
                 direction = 0;
