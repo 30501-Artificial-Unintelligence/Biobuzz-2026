@@ -9,12 +9,24 @@ import org.firstinspires.ftc.teamcode.subsystems.TurretSubsystem;
 @TeleOp(name = "Abs Encoder Test", group = "Test")
 public class AbsEncoderTestTeleOp extends OpMode {
     public static volatile double TARGET_DEG = 10.0;
-    public static volatile boolean USE_PROFILE = false;
-    public static volatile double PROFILE_MAX_DEG_S = 90;
-    public static volatile double PROFILE_ACCEL_DEG_S2 = 300;
-    public static volatile double PROFILE_KP = 0.005;
-    public static volatile double PROFILE_KD = 0.0004;
-    public static volatile double PROFILE_KV = 0.0006;
+    public static volatile boolean USE_PROFILE = true;
+    public static volatile double PROFILE_MAX_DEG_S = 180;
+    public static volatile double PROFILE_ACCEL_DEG_S2 = 600;
+    public static volatile double PROFILE_KP = 0.0025;
+    public static volatile double PROFILE_KD = 0.00015;
+    public static volatile double PROFILE_KV = 0.00035;
+    public static volatile double PROFILE_KS_LEFT = 0.065;
+    public static volatile double PROFILE_KS_RIGHT = 0.075;
+    public static volatile double PROFILE_MAX_POWER = 0.10;
+    public static volatile double PROFILE_TOLERANCE_DEG = 1.0;
+    public static volatile double PROFILE_TRIM_MS = 35;
+    public static volatile double PROFILE_TRIM_DEG = 5;
+
+    static void configureProfile(TurretSubsystem turret) {
+        turret.setProfileTuning(PROFILE_KS_LEFT, PROFILE_KS_RIGHT, PROFILE_MAX_POWER,
+                PROFILE_TOLERANCE_DEG, PROFILE_TRIM_MS, PROFILE_TRIM_DEG);
+    }
+
     private TurretSubsystem turret;
     private boolean previousA, previousB;
     private String message = "Align physically forward, tap A with X released.";
@@ -34,6 +46,7 @@ public class AbsEncoderTestTeleOp extends OpMode {
             turret.observeTestFault(reset);
             if (reset) message = "Saved forward unchanged.";
         } else if (gamepad1.x && USE_PROFILE) {
+            configureProfile(turret);
             turret.trackProfileForTuning(TARGET_DEG, PROFILE_MAX_DEG_S, PROFILE_ACCEL_DEG_S2,
                     PROFILE_KP, PROFILE_KD, PROFILE_KV);
         } else if (gamepad1.x) {
@@ -60,9 +73,12 @@ public class AbsEncoderTestTeleOp extends OpMode {
         if (USE_PROFILE && turret.getState() == TurretSubsystem.State.TRACKING) {
             telemetry.addData("Profile deg / deg/s", "%.2f / %.1f",
                     turret.getReferenceDegrees(), turret.getReferenceSpeed());
-            telemetry.addData("Measured deg/s", "%.1f", turret.getFilteredSpeed());
+            telemetry.addData("Filtered deg/s / trim pulses", "%.1f / %d",
+                    turret.getFilteredSpeed(), turret.getTrimCount());
         }
-        telemetry.addData("Encoder V / zero", "%.3f / %.3f", turret.getVoltage(), turret.getZero());
+        telemetry.addData("Rejected samples", turret.getRejectedSamples());
+        telemetry.addData("Raw / accepted / zero V", "%.3f / %.3f / %.3f",
+                turret.getVoltage(), turret.getSampledVoltage(), turret.getZero());
         telemetry.addData("Target / actual deg", "%.2f / %.2f", TARGET_DEG, turret.getAngleDegrees());
         telemetry.addData("Error deg / power", "%.2f / %.3f", turret.getErrorDegrees(), turret.getPower());
         telemetry.addData("State", "%s %s", turret.getState(), turret.getFault());
