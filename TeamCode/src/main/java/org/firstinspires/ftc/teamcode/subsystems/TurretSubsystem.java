@@ -139,12 +139,13 @@ public final class TurretSubsystem {
         return hasHomeSwitch() && ((touch != null ? touch.isPressed() : !digital.getState()) != inverted);
     }
 
-    private void guarded(double u, long now, boolean openLoopTest) {
+    private void guarded(double u, long now, double testPeak) {
+        boolean openLoopTest = testPeak > 0;
         if (!Double.isFinite(u) || Math.abs(u) > .25) { fail("Invalid turret power"); return; }
         int direction = u > 0 ? 1 : -1;
         // Below breakaway, zero speed is a valid measurement. Start a fresh
         // progress interval on reaching the test ceiling, excluding the ramp.
-        boolean reachedPeak = openLoopTest && Math.abs(u) >= .15 && Math.abs(power) < .15;
+        boolean reachedPeak = openLoopTest && Math.abs(u) >= testPeak && Math.abs(power) < testPeak;
         if (u == 0) watchStart = 0;
         else if (watchStart == 0 || direction != watchDirection) {
             watchStart = now;
@@ -157,7 +158,7 @@ public final class TurretSubsystem {
             watchStart = now;
             watchAngle = angle;
         } else if (now-watchStart >= 750_000_000L) {
-            if ((angle-watchAngle)*direction < .5 && Math.abs(u) >= (openLoopTest ? .15 : .05)) {
+            if ((angle-watchAngle)*direction < .5 && Math.abs(u) >= (openLoopTest ? testPeak : .05)) {
                 fail("No encoder progress");
                 return;
             }
@@ -168,12 +169,17 @@ public final class TurretSubsystem {
     }
 
     /** Bounded open-loop characterization. Low commands may intentionally be below breakaway. */
-    public void testPower(double u) {
+    public void testPower(double u) { testPower(u, .15); }
+
+    public void testPower(double u, double peak) {
         long now = System.nanoTime();
         if (!sample(now)) return;
-        if (!(Math.abs(u) <= .15)) { fail("Test limit 0.15"); return; }
+        if (!(peak >= .15 && peak <= .20 && Math.abs(u) <= peak)) {
+            fail("Check test power limit");
+            return;
+        }
         state = State.TEST;
-        guarded(u,now,true);
+        guarded(u,now,peak);
     }
 
     public void testPid(double degrees) {
@@ -194,7 +200,7 @@ public final class TurretSubsystem {
             integral = 0;
             if (!isStill()) settledSince = 0;
             else if (settledSince == 0) settledSince = now;
-            guarded(0,now,false);
+            guarded(0,now,0);
             return;
         }
         settledSince = 0;
@@ -207,7 +213,7 @@ public final class TurretSubsystem {
         double effort = base + integral;
         if (effort == 0 && p == 0 && i == 0 && d == 0) effort = error > 0 ? left : -right;
         else if (effort != 0) effort += effort > 0 ? left : -right;
-        guarded(Math.max(-limit,Math.min(limit,effort)),now,false);
+        guarded(Math.max(-limit,Math.min(limit,effort)),now,0);
     }
 
     public void trackHomed(double radians) { update(true, Math.toDegrees(radians)); }
@@ -253,7 +259,7 @@ public final class TurretSubsystem {
             if (Math.abs(angle-searchStart) > 30) { fail("Home switch stuck"); return; }
             if (!contact && now-changed >= 15_000_000L) state = State.SEEKING;
         } else if (contact) {
-            guarded(0,now,false);
+            guarded(0,now,0);
             if (now-changed >= 8_000_000L) {
                 angle += edge-entry;
                 state = State.RETURNING;
@@ -261,7 +267,7 @@ public final class TurretSubsystem {
             }
             return;
         }
-        guarded(speed,now,false);
+        guarded(speed,now,0);
     }
 
     // Only transfer a settled Auto zero to the very next subsystem in this process.

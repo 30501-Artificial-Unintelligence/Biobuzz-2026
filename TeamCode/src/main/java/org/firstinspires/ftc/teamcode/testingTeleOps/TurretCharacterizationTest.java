@@ -17,6 +17,8 @@ import static org.firstinspires.ftc.teamcode.subsystems.TurretCalibration.*;
 @TeleOp(name="Turret Characterization Test", group="Test")
 public class TurretCharacterizationTest extends OpMode {
     public static volatile double JOG_POWER = .04;
+    // Increase only after checking both directions with short jogs.
+    public static volatile double SWEEP_MAX = .15;
     public static volatile double TARGET_DEG = 10;
     private enum Mode { PASSIVE, JOG, FRICTION, VELOCITY, PID, STEPS }
     private static final double[] SPEED = {.02,.04,.06,.08,.10,.12,.15};
@@ -26,7 +28,11 @@ public class TurretCharacterizationTest extends OpMode {
     private boolean running, prevX, prevA, prevLeft, prevRight;
     private int origin, leg;
     private long start, legStart;
-    private double request, target, setting;
+    private double request, target, setting, peak = .15;
+    private int jogStartTicks, jogDelta;
+    private double jogCommand, jogDegrees;
+    private boolean haveJog;
+    private double[] levels = SPEED;
     private String status = "Idle", file = "";
     private BufferedWriter csv;
     private VoltageSensor battery;
@@ -45,10 +51,23 @@ public class TurretCharacterizationTest extends OpMode {
             return;
         }
         setting = mode == Mode.JOG ? JOG_POWER : TARGET_DEG;
-        if ((mode == Mode.JOG && !(Math.abs(setting) <= .15))
+        if ((mode == Mode.JOG && !(Math.abs(setting) <= .20))
                 || (mode == Mode.PID && !(Math.abs(setting) <= 180))) {
             status = "Check JOG_POWER or TARGET_DEG";
             return;
+        }
+        if (mode == Mode.JOG) {
+            peak = Math.max(.15,Math.abs(setting));
+            jogStartTicks = turret.getTicks();
+            jogCommand = setting;
+            haveJog = false;
+        } else if (mode == Mode.FRICTION || mode == Mode.VELOCITY) {
+            peak = SWEEP_MAX;
+            if (!(peak >= .15 && peak <= .20)) {
+                status = "SWEEP_MAX must be 0.15 to 0.20";
+                return;
+            }
+            levels = peak == .15 ? SPEED : new double[]{.02,.04,.06,.08,.10,.12,.15,(.15+peak)/2,peak};
         }
         File folder = new File(AppUtil.FIRST_FOLDER,"turret-logs");
         if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException("Cannot create log directory");
@@ -75,6 +94,11 @@ public class TurretCharacterizationTest extends OpMode {
 
     private void finish(String reason) {
         turret.stop();
+        if (running && mode == Mode.JOG) {
+            jogDelta = turret.getTicks()-jogStartTicks;
+            jogDegrees = jogDelta*degreesPerTick();
+            haveJog = true;
+        }
         running = false;
         status = reason;
         if (csv == null) return;
@@ -100,12 +124,13 @@ public class TurretCharacterizationTest extends OpMode {
                 duration = 16.25;
                 count = 2;
                 int n = (int)(elapsed/.25);
-                request = (leg == 0 ? 1 : -1)*.005*Math.max(0,Math.min(30,Math.min(n+1,62-n)));
+                int level = Math.max(0, Math.min(30, Math.min(n+1,62-n)));
+                request = (leg == 0 ? 1 : -1)*peak*(level/30.0);
                 break;
             case VELOCITY:
                 duration = 2;
-                count = SPEED.length*2;
-                request = elapsed < 1.25 ? SPEED[leg/2]*(leg%2 == 0 ? 1 : -1) : 0;
+                count = levels.length*2;
+                request = elapsed < 1.25 ? levels[leg/2]*(leg%2 == 0 ? 1 : -1) : 0;
                 break;
             case PID:
                 duration = 4;
@@ -126,7 +151,7 @@ public class TurretCharacterizationTest extends OpMode {
             run(now);
             return;
         }
-        if (Double.isNaN(target)) turret.testPower(request);
+        if (Double.isNaN(target)) turret.testPower(request,peak);
         else turret.testPid(target);
         log(now,"sample");
         if (!turret.getFault().isEmpty()) finish("Fault");
@@ -155,12 +180,21 @@ public class TurretCharacterizationTest extends OpMode {
         prevX=x; prevA=a; prevLeft=left; prevRight=right;
         telemetry.addData("Test / status / leg", "%s / %s / %d",mode,status,leg+1);
         telemetry.addLine("A zero. D-pad L/R selects. Hold X to run. Release or B stops.");
-        telemetry.addLine("Clear full rotation. Open loop up to 0.15 independent of MAX_POWER.");
+        telemetry.addLine("Clear full rotation. Open loop independent of MAX_POWER.");
+        if (mode == Mode.JOG) {
+            telemetry.addData("JOG_POWER (0.5 s)", "%.3f", running ? setting : JOG_POWER);
+            if (haveJog) telemetry.addData("Last jog request / ticks / deg","%.3f / %d / %.2f",
+                    jogCommand,jogDelta,jogDegrees);
+        }
         telemetry.addData("Raw / delta ticks", "%d / %d",turret.getTicks(),turret.getTicks()-origin);
         telemetry.addData("Expected ticks per turret turn",360/Math.abs(degreesPerTick()));
         telemetry.addData("Angle / deg per s / power","%.2f / %.2f / %.3f",
                 turret.getAngleDegrees(),turret.getVelocity(),turret.getPower());
-        if (mode == Mode.FRICTION) telemetry.addLine("32.5 s sweep. Progress checked at 0.15.");
+        if (mode == Mode.FRICTION || mode == Mode.VELOCITY) {
+            double limit = running ? peak : SWEEP_MAX;
+            telemetry.addData("Peak / duration (s)", "%.3f / %.1f", limit,
+                    mode == Mode.FRICTION ? 32.5 : (limit > .15 ? 36.0 : 28.0));
+        }
         if (!turret.getFault().isEmpty()) telemetry.addData("Request at fault",request);
         if (running) telemetry.addData("Target / open loop","%.2f / %.3f",target,request);
         telemetry.addData("State",turret.getState()+" "+turret.getFault());

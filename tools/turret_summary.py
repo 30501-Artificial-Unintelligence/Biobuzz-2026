@@ -32,7 +32,8 @@ def summarize(path):
                 if span >= .15 and direction*delta >= .5:
                     moving.append((index, abs(float(block[0]["open_loop"]))))
             # Support both the original 0.5 s peak and the new 1 s peak.
-            peak = [i for i, block in plateaus.items() if abs(float(block[0]["open_loop"])) >= .1499]
+            maximum = max(abs(float(row["open_loop"])) for row in samples)
+            peak = [i for i, block in plateaus.items() if abs(float(block[0]["open_loop"])) == maximum]
             split = (min(peak) + max(peak) + 1) // 2 if peak else 30
             up = [u for i, u in moving if i < split]
             down = [u for i, u in moving if i >= split and u > 0]
