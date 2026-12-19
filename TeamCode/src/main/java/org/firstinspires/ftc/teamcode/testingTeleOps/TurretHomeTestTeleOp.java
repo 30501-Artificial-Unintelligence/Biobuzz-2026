@@ -18,6 +18,8 @@ public class TurretHomeTestTeleOp extends OpMode {
     private TurretSubsystem turret;
     private final Tracker tracker = new Tracker();
     private boolean inverted, previousA;
+    private double minVolts = Double.POSITIVE_INFINITY;
+    private double maxVolts = Double.NEGATIVE_INFINITY;
 
     @Override
     public void init() {
@@ -52,7 +54,18 @@ public class TurretHomeTestTeleOp extends OpMode {
             return;
         }
         boolean invert = INVERT_SWITCH;
-        if ((gamepad1.a && !previousA) || invert != inverted) tracker.clear();
+        if ((gamepad1.a && !previousA) || invert != inverted) {
+            tracker.clear();
+            minVolts = Double.POSITIVE_INFINITY;
+            maxVolts = Double.NEGATIVE_INFINITY;
+        }
+        // Continue raw monitoring after a fault. Never resume angle tracking on a stale turn count.
+        double volts = turret.getVoltage();
+        if (Double.isFinite(volts)) {
+            minVolts = Math.min(minVolts, volts);
+            maxVolts = Math.max(maxVolts, volts);
+        }
+        telemetry.addData("Live V / min / max", "%.4f / %.4f / %.4f", volts, minVolts, maxVolts);
         inverted = invert;
         previousA = gamepad1.a;
         boolean active = readSwitch() != invert;
@@ -61,7 +74,9 @@ public class TurretHomeTestTeleOp extends OpMode {
         if (turret.getState() == TurretSubsystem.State.FAULT || !Double.isFinite(angle)) {
             tracker.clear();
             telemetry.addData("Encoder", "%s %s", turret.getState(), turret.getFault());
-            telemetry.addLine("Check zero in Abs Encoder Test. Restart facing forward.");
+            telemetry.addLine(turret.getState() == TurretSubsystem.State.FAULT
+                    ? "PWM off. Raw volts still live. Restart facing forward."
+                    : "Check zero in Abs Encoder Test. Restart facing forward.");
             return;
         }
         tracker.sample(active, angle, System.nanoTime());

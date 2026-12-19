@@ -22,6 +22,7 @@ public final class TurretSubsystem {
     private boolean initialized, pwmDisabled;
     private State state = State.DISABLED;
     private String fault = "";
+    private double lastValidVolts = Double.NaN;
 
     public TurretSubsystem(HardwareMap map) {
         first = map.get(CRServo.class, "turretServo");
@@ -81,6 +82,7 @@ public final class TurretSubsystem {
         double volts = encoder.getVoltage();
         if (!calibration.saveForward(volts)) return false;
         zero = volts;
+        lastValidVolts = volts;
         initialized = false;
         angle = velocity = 0;
         state = State.DISABLED;
@@ -96,8 +98,16 @@ public final class TurretSubsystem {
             return false;
         }
         int sign = ENCODER_SIGN;
-        double next = unwrapDegrees(encoder.getVoltage(), zero, sign, angle);
-        if (!Double.isFinite(next)) return fail("Check encoder voltage/sign");
+        if (sign != 1 && sign != -1) return fail("ENCODER_SIGN must be +1 or -1");
+        double volts = encoder.getVoltage();
+        if (!validVoltage(volts)) {
+            // Keep the exact failed sample even if the signal recovers before telemetry.
+            return fail(String.format(java.util.Locale.US, "Encoder V before / fault: %.4f / %.4f",
+                    lastValidVolts, volts));
+        }
+        lastValidVolts = volts;
+        double next = unwrapDegrees(volts, zero, sign, angle);
+        if (!Double.isFinite(next)) return fail("Invalid encoder angle");
         if (!initialized) {
             // One voltage repeats every 227.37 deg. This check cannot detect a full shaft turn.
             if (Math.abs(next) > 30) {
