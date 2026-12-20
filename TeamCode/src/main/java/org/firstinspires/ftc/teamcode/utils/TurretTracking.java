@@ -5,7 +5,7 @@ import org.firstinspires.ftc.teamcode.subsystems.TurretSubsystem;
 /**
  * Points the turret at one of two fixed field targets using the CURRENT pose.
  * An optional SOTM solution supplies the compensated angle for the same field goal.
- * The turret is treated as centered on the robot; its 2 mm offset is ignored.
+ * Stationary aim and range use the turret pivot on the chassis centerline.
  *
  * Coordinates: x/y in inches, heading in radians; heading zero faces field +X
  * and positive rotation is counterclockwise. All targets and the starting pose
@@ -35,6 +35,8 @@ import org.firstinspires.ftc.teamcode.subsystems.TurretSubsystem;
  * init unless you intentionally want the turret to move before Start.
  */
 public final class TurretTracking {
+    private static final double PIVOT_REARWARD_INCHES = 28.395 / 25.4;
+
     public enum FieldHalf { LOWER, UPPER }
 
     /** Immutable target coordinates in the same field frame as the robot pose. */
@@ -98,9 +100,11 @@ public final class TurretTracking {
         Target target = targetForY(robotYInches);
         selectedHalf = robotYInches < midpointYInches ? FieldHalf.LOWER : FieldHalf.UPPER;
 
-        // Field-space vector from the robot center to the selected target.
-        double deltaX = target.xInches - robotXInches;
-        double deltaY = target.yInches - robotYInches;
+        // Rotate the rearward offset into the field frame. Goal selection still uses robot Y.
+        double pivotX = robotXInches - PIVOT_REARWARD_INCHES * Math.cos(robotHeadingRadians);
+        double pivotY = robotYInches - PIVOT_REARWARD_INCHES * Math.sin(robotHeadingRadians);
+        double deltaX = target.xInches - pivotX;
+        double deltaY = target.yInches - pivotY;
         distanceInches = Math.hypot(deltaX, deltaY);
 
         // At the target's exact XY location there is no meaningful aim direction.
@@ -113,7 +117,6 @@ public final class TurretTracking {
         }
 
         // Keep tracking the real goal when no valid moving shot exists.
-        // TeleOp separately inhibits feeding in that case.
         requestedAngleRadians = shot != null && shot.valid
                 ? shot.turretAngleRadians
                 : wrapRadians(Math.atan2(deltaY, deltaX) - wrapRadians(robotHeadingRadians));
