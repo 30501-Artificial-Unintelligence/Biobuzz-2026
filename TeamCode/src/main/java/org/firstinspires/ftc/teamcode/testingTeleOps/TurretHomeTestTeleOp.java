@@ -62,6 +62,7 @@ public class TurretHomeTestTeleOp extends OpMode {
                     wrap(turret.getAngleDegrees()-fromA));
             telemetry.addLine("Release X to stop. Keep turret clear.");
             telemetry.addData("Auto home", "%s %s", turret.getState(), turret.getFault());
+            if (!turret.getWarning().isEmpty()) telemetry.addData("Warning",turret.getWarning());
             telemetry.addData("Home active / power", "%b / %.3f", turret.homeActive(), turret.getPower());
             telemetry.addData("Angle / error deg", "%.2f / %.2f", turret.getAngleDegrees(), turret.getErrorDegrees());
             telemetry.addData("CW coast after reed (deg)", "%.2f", turret.getHomeCoastDegrees());

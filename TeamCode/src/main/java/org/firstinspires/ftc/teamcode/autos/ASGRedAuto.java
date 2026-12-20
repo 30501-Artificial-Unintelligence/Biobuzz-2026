@@ -131,7 +131,8 @@ public class ASGRedAuto extends OpMode {
     @Override
     public void loop() {
         turret.trackHomed(0.0);
-        telemetry.addData("Turret", "%s %.1f deg %s", turret.getState(), turret.getAngleDegrees(), turret.getFault());
+        telemetry.addData("Turret", "%s %.1f deg %s", turret.getState(), turret.getAngleDegrees(),
+                turret.getFault().isEmpty() ? turret.getWarning() : turret.getFault());
         follower.update();
 
         if (shooterEnabled) {
@@ -187,6 +188,11 @@ public class ASGRedAuto extends OpMode {
                 if (shooter.isReady() && turret.isAligned()) {
                     intake.feed();
                     stopper.on();
+                    setStep(5);
+                } else if (turret.getState() == TurretSubsystem.State.FAULT) {
+                    // Skip this shot with the gate closed. Keep the original path timing.
+                    stopper.off();
+                    intake.off();
                     setStep(5);
                 }
                 break;

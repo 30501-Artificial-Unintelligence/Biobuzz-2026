@@ -441,7 +441,6 @@ public class blueTeleop extends OpMode {
                 if (aimEnabled) {
                     tracking.update(robotPose.x(), robotPose.y(), robotPose.heading());
                     turretAllowsFeed = tracking.isAligned();
-                    if (!turret.getFault().isEmpty()) aimEnabled = false;
                 } else {
                     turret.idleHomed();
                     turretAllowsFeed = turret.isHomed() && turret.isStill();
@@ -569,7 +568,8 @@ public class blueTeleop extends OpMode {
                     Math.toDegrees(tracking.getRequestedAngleRadians()));
             telemetry.addData("Turret error (deg) / power", "%.2f / %.3f", turret.getErrorDegrees(), turret.getPower());
             telemetry.addData("Turret encoder ticks", turret.getTicks());
-            if (!turret.getFault().isEmpty()) telemetry.addData("Turret fault", turret.getFault());
+            if (!turret.getFault().isEmpty()) telemetry.addData("Turret stopped - left to rehome", turret.getFault());
+            else if (!turret.getWarning().isEmpty()) telemetry.addData("Turret warning", turret.getWarning());
         }
         telemetry.addData("Turret allows feed", turretAllowsFeed);
         telemetry.addData("Intake actual / target RPM", "%.0f / %.0f",

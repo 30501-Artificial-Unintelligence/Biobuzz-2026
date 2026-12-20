@@ -54,3 +54,9 @@ Park the chassis. The OpMode simulates target bearings and moves the real turret
 3. Start with FRONT (0 to +60 to −60 to 0), then REAR (0 to +210 to +150 to +210 to 0, crossing ±180 four times). ORBIT_CCW and ORBIT_CW each circle once. DOUBLE_CCW and DOUBLE_CW each circle twice. Each path ends with one second at forward.
 4. Compare moving time within ±3 degrees, RMS error and worst error at 30, 60 and 90 degrees/s. The last stationary second is excluded. Check the CSV for any reversal during a constant direction orbit. The wraps counter counts target crossings.
 5. Copy /sdcard/FIRST/turret-logs/orbit-*.csv with the same directory pull as above. Plot target_cont_deg against angle_deg for continuous turns. bearing_deg wraps at ±180. error_deg is the shortest signed difference.
+
+## Match recovery
+
+TeleOp, Auto and Turret Home Test pause only turret output on transient stalls, timing gaps, a single implausible count or delayed reversal. After 200 ms of monitoring, the controller resumes the latest target or continues the unfinished search at slow speed. Home travel and time limits still apply. The retry budget resets after three seconds without a new fault. A repeated wrong direction, persistent bad feedback, exhausted retries, invalid settings or a missing or stuck switch lock out turret motion. Check the mechanism and press D-pad left to rehome in TeleOp. Aim selection persists. Release and press the feed control again after recovery.
+
+In normal enabled operation, feed stays gated during recovery. A permanent turret fault skips the autonomous shot with the gate closed and preserves the path sequence. DISABLE_TURRET remains the explicit manual aiming override. Characterization and orbit logs still end on faults.

@@ -14,13 +14,18 @@ import static org.firstinspires.ftc.teamcode.subsystems.TurretCalibration.*;
 
 /** Incremental feedback on the intermediate shaft. Positive turret motion is CCW. */
 public final class TurretSubsystem {
-    public enum State { DISABLED, SEEKING, SEEKING_SLOW, RETURNING, TRACKING, TEST, FAULT }
+    public enum State { DISABLED, SEEKING, SEEKING_SLOW, RETURNING, TRACKING, TEST, RECOVERING, FAULT }
     private final CRServo first, second;
     private final DcMotorController counter;
     private final TouchSensor touch;
     private final DigitalChannel digital;
     private State state = State.DISABLED;
-    private String fault = "";
+    private String fault = "", warning = "";
+    private boolean inHomedUpdate;
+    private State resumeState;
+    private int retries;
+    private long retryAt, healthySince;
+
     private boolean disabled, homed, inverted, checkRelease;
     private boolean brakingHome;
     private double captureAngle, lowestAngle, coastDegrees;
@@ -56,7 +61,9 @@ public final class TurretSubsystem {
         lastSample = stillSince = 0;
         homed = checkRelease = brakingHome = false;
         coastDegrees = 0;
-        fault = "";
+        fault = warning = "";
+        retries = 0;
+        retryAt = healthySince = 0;
         state = State.DISABLED;
     }
 
@@ -116,6 +123,21 @@ public final class TurretSubsystem {
         return false;
     }
 
+    // Only closed-loop match operation and Home Test retry. Never restart
+    // characterization, repeat a full-power search, or discard the reed origin.
+    private boolean recover(String reason, long now) {
+        if (!inHomedUpdate || state == State.RECOVERING || retries >= 2)
+            return fail(reason);
+        resumeState = state == State.SEEKING || state == State.SEEKING_SLOW
+                ? State.SEEKING_SLOW : (homed ? State.TRACKING : State.RETURNING);
+        neutral();
+        stillSince = healthySince = 0;
+        retryAt = now + 200_000_000L;
+        warning = reason + " (retry " + (++retries) + "/2)";
+        state = State.RECOVERING;
+        return false;
+    }
+
     private boolean sample(long now) {
         if (state == State.FAULT) return false;
         if (!Double.isFinite(scale) || scale != degreesPerTick() || driveSign != SERVO_SIGN
@@ -126,14 +148,18 @@ public final class TurretSubsystem {
         // Java int subtraction also handles a signed 32-bit counter rollover.
         double delta = (current - ticks) * scale;
         dt = lastSample == 0 ? 0 : (now-lastSample)*1e-9;
-        if (lastSample != 0 && !disabled && dt > .15) return fail("Control loop timeout");
-        if (lastSample != 0 && Math.abs(delta) > 3 + 900*dt) return fail("Encoder jump/reset");
+        // Reject a single spike without committing its count. A second bad
+        // sample during recovery means the reference cannot be trusted.
+        if (lastSample != 0 && Math.abs(delta) > 3 + 900*dt)
+            return recover("Encoder jump/reset",now);
+        boolean late = lastSample != 0 && !disabled && dt > .15;
         ticks = current;
         angle += delta;
         if (dt > 0) velocity += dt/(.035+dt)*(delta/dt-velocity);
         if (Math.abs(velocity) >= 5) stillSince = 0;
         else if (stillSince == 0) stillSince = now;
         lastSample = now;
+        if (late) return recover("Control loop timeout",now);
         return true;
     }
 
@@ -165,7 +191,7 @@ public final class TurretSubsystem {
             } else if (now-started >= 150_000_000L) {
                 brakingHome = false;
                 if (coastDegrees > 5) {
-                    fail("Home reversal timeout");
+                    recover("Home reversal timeout",now);
                     return;
                 }
             }
@@ -179,14 +205,16 @@ public final class TurretSubsystem {
             watchAngle = angle;
             watchDirection = direction;
         } else if (!brakingHome && (angle-watchAngle)*direction < -5) {
-            fail("Wrong direction. Check signs");
+            if (state == State.TRACKING && retries == 0)
+                recover("Unexpected direction",now);
+            else fail("Wrong direction. Check signs");
             return;
         } else if (reachedPeak) {
             watchStart = now;
             watchAngle = angle;
         } else if (now-watchStart >= 750_000_000L) {
             if ((angle-watchAngle)*direction < .5 && Math.abs(u) >= (openLoopTest ? testPeak : .05)) {
-                fail("No encoder progress");
+                recover("No encoder progress",now);
                 return;
             }
             watchStart = now;
@@ -248,7 +276,31 @@ public final class TurretSubsystem {
 
     private void update(boolean aim, double target) {
         long now = System.nanoTime();
+        inHomedUpdate = true;
+        try {
+            updateHomed(aim,target,now);
+        } finally {
+            inHomedUpdate = false;
+        }
+    }
+
+    private void updateHomed(boolean aim, double target, long now) {
         if (!sample(now)) return;
+        if (state == State.RECOVERING) {
+            // Keep sampling while stopped. Do not revive stale PID or feed timers.
+            if (dt > .15) { fail("Persistent loop timeout"); return; }
+            if (now < retryAt) return;
+            state = resumeState;
+            previousAngle = angle;
+            stillSince = 0;
+            dt = 0;
+            healthySince = now;
+        }
+        if (healthySince != 0 && now-healthySince >= 3_000_000_000L) {
+            retries = 0;
+            warning = "";
+            healthySince = 0;
+        }
         if (checkRelease) {
             if (!homeActive()) checkRelease = false;
             else if (Math.abs(angle-edge) > 20) { fail("Home switch stuck active"); return; }
@@ -300,7 +352,7 @@ public final class TurretSubsystem {
         // A moving goal may never settle, so gate feed separately on isAligned().
         if (!aim && now-started > 6_000_000_000L) { fail("Home return timeout"); return; }
         pid(aim ? target : 0,now,true);
-        if (state == State.FAULT) return;
+        if (state == State.FAULT || state == State.RECOVERING) return;
         if (aim || isAligned()) homed = true;
         else state = State.RETURNING;
     }
@@ -338,7 +390,8 @@ public final class TurretSubsystem {
         return true;
     }
 
-    public boolean isHomed() { return homed; }
+    public boolean isHomed() { return homed && state != State.RECOVERING; }
+    public String getWarning() { return warning; }
     public boolean isStill() { return stillSince != 0 && lastSample-stillSince >= 120_000_000L; }
     public boolean isAligned() {
         return state == State.TRACKING && settledSince != 0 && lastSample-settledSince >= 80_000_000L;

@@ -117,7 +117,8 @@ public class BlueLowerAuto extends OpMode {
     @Override
     public void loop() {
         turret.trackHomed(0.0);
-        telemetry.addData("Turret", "%s %.1f deg %s", turret.getState(), turret.getAngleDegrees(), turret.getFault());
+        telemetry.addData("Turret", "%s %.1f deg %s", turret.getState(), turret.getAngleDegrees(),
+                turret.getFault().isEmpty() ? turret.getWarning() : turret.getFault());
         follower.update();
         shooter.update(true);
 
@@ -154,6 +155,11 @@ public class BlueLowerAuto extends OpMode {
                 if (hiveReady && shooter.isReady() && turret.isAligned()) {
                     intake.feed();
                     stopper.on();
+                    setStep(2);
+                } else if (hiveReady && turret.getState() == TurretSubsystem.State.FAULT) {
+                    // Skip this shot with the gate closed. Keep the original path timing.
+                    stopper.off();
+                    intake.off();
                     setStep(2);
                 }
                 break;
