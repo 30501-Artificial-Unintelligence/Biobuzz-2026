@@ -212,6 +212,7 @@ public class blueTeleop extends OpMode {
         }
 
         visionAim.setAlliance(isBlue);
+        telemetry.addData("Ball sensor", intake.ballStatus());
         telemetry.addData("Disable turret", DISABLE_TURRET);
         telemetry.addLine("When enabled, Start homes CW unless a saved home is valid. Keep rotation clear.");
 
@@ -574,8 +575,14 @@ public class blueTeleop extends OpMode {
         telemetry.addData("Turret allows feed", turretAllowsFeed);
         telemetry.addData("Intake actual / target RPM", "%.0f / %.0f",
                 intake.getIntakeRpm(), intake.getIntakeTargetRpm());
-        telemetry.addData("Feed actual / target RPM", "%.0f / %.0f",
-                intake.getFeedRpm(), intake.getFeedTargetRpm());
+        telemetry.addData("Ball sensor", intake.ballStatus());
+        if (intake.isCollecting()) {
+            telemetry.addData("Feed RPM / open-loop power", "%.0f / %.2f",
+                    intake.getFeedRpm(), intake.getFeedPower());
+        } else {
+            telemetry.addData("Feed actual / target RPM", "%.0f / %.0f",
+                    intake.getFeedRpm(), intake.getFeedTargetRpm());
+        }
         telemetry.addData("Robot X", robotPose.x());
         telemetry.addData("Robot Y", robotPose.y());
         telemetry.addData("Heading deg", Math.toDegrees(robotPose.heading()));

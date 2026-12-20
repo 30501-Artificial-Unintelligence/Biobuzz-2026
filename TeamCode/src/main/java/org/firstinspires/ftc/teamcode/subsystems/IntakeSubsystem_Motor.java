@@ -5,6 +5,7 @@ import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.HardwareMap;
+import com.qualcomm.robotcore.hardware.DigitalChannel;
 
 @Configurable
 public class IntakeSubsystem_Motor {
@@ -12,14 +13,19 @@ public class IntakeSubsystem_Motor {
     public static final String FEED_NAME = "feedMotor";
     private static final double TICKS_PER_REV = 28.0;
 
-    // Each mode reads its own pair of Panels setpoints on every command.
+    // DECODE Brushland pin 0, active high in the configured 0–25 mm window.
+    public static final String BALL_SENSOR_NAME = "slot1Present";
+    public static volatile boolean BALL_STOP_ENABLED = true;
     public static double COLLECT_INTAKE_RPM = 6000.0;
-    public static double COLLECT_FEED_RPM = 1800.0;
+    public static volatile double COLLECT_FEED_POWER = 0.30;
     public static double SHOOT_INTAKE_RPM = 4000.0;
     public static double SHOOT_FEED_RPM = 4000.0;
 
     private final DcMotorEx intakeMotor;
     private final DcMotorEx feedMotor;
+    private final DigitalChannel ballSensor;
+    private boolean collecting, ballPresent;
+    private double feedPower;
     private double intakeTargetRpm;
     private double feedTargetRpm;
     public boolean isOn;
@@ -27,6 +33,8 @@ public class IntakeSubsystem_Motor {
     public IntakeSubsystem_Motor(HardwareMap hardwareMap) {
         intakeMotor = hardwareMap.get(DcMotorEx.class, INTAKE_NAME);
         feedMotor = hardwareMap.get(DcMotorEx.class, FEED_NAME);
+        ballSensor = hardwareMap.tryGet(DigitalChannel.class, BALL_SENSOR_NAME);
+        if (ballSensor != null) ballSensor.setMode(DigitalChannel.Mode.INPUT);
         configureMotor(intakeMotor);
         intakeMotor.setDirection(DcMotorSimple.Direction.REVERSE);
         configureMotor(feedMotor);
@@ -40,17 +48,57 @@ public class IntakeSubsystem_Motor {
         motor.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
     }
 
+    private void setIntakeRpm(double rpm) {
+        intakeTargetRpm = rpm;
+        intakeMotor.setVelocity(rpm * TICKS_PER_REV / 60.0);
+    }
+
+    // Zero before switching so the hub cannot reuse the previous mode's command.
+    private void setCollecting(boolean enabled) {
+        if (collecting == enabled) return;
+        feedMotor.setPower(0);
+        feedMotor.setMode(enabled ? DcMotor.RunMode.RUN_WITHOUT_ENCODER
+                                  : DcMotor.RunMode.RUN_USING_ENCODER);
+        collecting = enabled;
+    }
+
     public void setRpms(double intakeRpm, double feedRpm) {
-        intakeTargetRpm = intakeRpm;
+        setCollecting(false);
+        feedPower = 0;
         feedTargetRpm = feedRpm;
         isOn = intakeRpm != 0.0 || feedRpm != 0.0;
-        intakeMotor.setVelocity(intakeRpm * TICKS_PER_REV / 60.0);
+        setIntakeRpm(intakeRpm);
         feedMotor.setVelocity(feedRpm * TICKS_PER_REV / 60.0);
     }
 
     public void on() {
-        setRpms(COLLECT_INTAKE_RPM, COLLECT_FEED_RPM);
+        setCollecting(true);
+        updateCollection();
     }
+
+    // Autos issue startIntake once, so keep evaluating the sensor between path steps.
+    public void updateCollection() {
+        if (!collecting) return;
+        ballPresent = ballSensor != null && ballSensor.getState();
+        double rpm = BALL_STOP_ENABLED && ballPresent ? 0 : COLLECT_INTAKE_RPM;
+        double power = COLLECT_FEED_POWER;
+        power = Double.isFinite(power) ? Math.max(0, Math.min(1, power)) : 0;
+        if (rpm != intakeTargetRpm) setIntakeRpm(rpm);
+        if (power != feedPower) feedMotor.setPower(power);
+        feedPower = power;
+        feedTargetRpm = 0;
+        isOn = rpm != 0 || power != 0;
+    }
+
+    public String ballStatus() {
+        if (ballSensor == null) return "slot1Present missing - auto stop unavailable";
+        boolean present = collecting ? ballPresent : ballSensor.getState();
+        return (present ? "PRESENT" : "CLEAR") + (!BALL_STOP_ENABLED ? " (bypassed)"
+                : collecting && present ? " (intake paused)" : "");
+    }
+
+    public boolean isCollecting() { return collecting; }
+    public double getFeedPower() { return feedPower; }
 
     public void feed() {
         setRpms(SHOOT_INTAKE_RPM, SHOOT_FEED_RPM);
@@ -69,8 +117,11 @@ public class IntakeSubsystem_Motor {
     }
 
     public void reverseIntake() {
-        setRpms(-Math.abs(isOn ? intakeTargetRpm : COLLECT_INTAKE_RPM),
-                -Math.abs(isOn ? feedTargetRpm : COLLECT_FEED_RPM));
+        if (collecting || !isOn) {
+            setRpms(-Math.abs(COLLECT_INTAKE_RPM), -1800.0);
+        } else {
+            setRpms(-Math.abs(intakeTargetRpm), -Math.abs(feedTargetRpm));
+        }
     }
 
     public double getIntakeRpm() {

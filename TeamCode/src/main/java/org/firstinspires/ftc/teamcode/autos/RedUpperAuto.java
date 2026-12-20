@@ -259,6 +259,8 @@ public class RedUpperAuto extends OpMode {
         }
 
         telemetry.addData("Auto status", status);
+        intake.updateCollection();
+        telemetry.addData("Ball sensor", intake.ballStatus());
         telemetry.update();
     }
 

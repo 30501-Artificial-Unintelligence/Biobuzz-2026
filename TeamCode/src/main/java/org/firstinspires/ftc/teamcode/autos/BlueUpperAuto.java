@@ -292,6 +292,8 @@ public class BlueUpperAuto extends OpMode {
         );
         telemetry.addData("RPM", shooter.getVelocityRpm());
         telemetry.addData("Ready", shooter.isReady());
+        intake.updateCollection();
+        telemetry.addData("Ball sensor", intake.ballStatus());
         telemetry.update();
     }
 
