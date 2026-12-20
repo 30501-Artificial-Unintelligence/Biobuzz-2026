@@ -27,7 +27,7 @@ import org.firstinspires.ftc.teamcode.utils.PowerMonitor;
 @Configurable
 @TeleOp(name = "Teleop")
 public class blueTeleop extends OpMode {
-    public static volatile boolean DISABLE_TURRET = true;
+    public static volatile boolean DISABLE_TURRET = false;
     private boolean turretDisabled;
     private Follower follower;
     private TurretTracking tracking;
@@ -213,7 +213,7 @@ public class blueTeleop extends OpMode {
 
         visionAim.setAlliance(isBlue);
         telemetry.addData("Disable turret", DISABLE_TURRET);
-        telemetry.addLine("Start homes CCW unless Auto handed off. Keep rotation clear.");
+        telemetry.addLine("When enabled, Start homes CW unless Auto handed off. Keep rotation clear.");
 
         telemetry.addLine("D-pad right toggles turret aim (starts OFF). Left rehomes. SOTM OFF.");
         telemetry.addLine(autoLabel);
@@ -256,7 +256,7 @@ public class blueTeleop extends OpMode {
         // Use the final alliance selection, including Auto, before building targets.
         visionAim.setAlliance(isBlue);
         try {
-            turret = new TurretSubsystem(hardwareMap);
+            turret = TurretSubsystem.withCalibratedHome(hardwareMap);
             tracking = new TurretTracking(turret,
                     new TurretTracking.Target(lowerGoalX, lowerGoalY),
                     new TurretTracking.Target(upperGoalX, upperGoalY),

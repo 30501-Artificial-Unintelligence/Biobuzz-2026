@@ -17,7 +17,7 @@ public class TurretHomeTestTeleOp extends OpMode {
     private int forwardTicks;
     @Override
     public void init() {
-        turret = new TurretSubsystem(hardwareMap);
+        turret = TurretSubsystem.withCalibratedHome(hardwareMap);
     }
 
     @Override

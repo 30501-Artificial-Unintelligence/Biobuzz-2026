@@ -1,13 +1,13 @@
 # Incremental turret commissioning
 
-Use **Turret Characterization Test** before running an Auto. Auto will seek the reed and hold forward. TeleOp starts with DISABLE_TURRET true for bench work, which leaves PWM off and allows manual aiming. When enabled it homes unless a recent, settled Auto reference still agrees with the count. D-pad left rehomes and retains active aim. D-pad right toggles stationary aim, including during search. Aim starts off and SOTM is off.
+Use **Turret Characterization Test** before running an Auto. Auto will seek the reed and hold forward. TeleOp enables the turret by default. Set DISABLE_TURRET true for manual aiming with PWM off. When enabled it homes unless a recent, settled Auto reference still agrees with the count. D-pad left rehomes and retains active aim. D-pad right toggles stationary aim, including during search. Aim starts off and SOTM is off.
 
 ## Hardware
 
 - Two goBILDA Torque servos programmed and configured as continuous rotation, turretServo and turretServo2. Both receive the same command. Verify they cooperate before loading them.
 - Connect the [ELC V2](https://eastloopcomponents.com/products/elc-encoder-v2) quadrature output to Control Hub motor encoder 0. Confirm motor_one is the motor on that hub and port. Edit ENCODER_MOTOR in TurretCalibration.java if necessary. The port number check cannot distinguish two hubs. ShooterSubsystemFF reads motor_two. The turret only reads the raw controller count, and A sets a software offset.
 - With 48T driving 24T, one servo revolution produces two intermediate turns. The ELC measures intermediate turns directly. Turret degrees per count = ENCODER_SIGN × 360 × PINION_TEETH / (4000 × 57). This cannot measure play after the intermediate shaft.
-- turretHome is a digital reed switch (active low digital channel or touch sensor). HOME_CW_ENTRY_DEG defaults to a provisional −70.31° from the previous −72.32° reading scaled by 35/36. Confirm the first clockwise edge physically.
+- turretHome is a digital reed switch (active low digital channel or touch sensor). TeleOp, Red Lower and Turret Home Test use HOME_CW_ENTRY_DEG = −78.95° with 300 ms for reversal and a 30° coast limit. Other autos retain LEGACY_HOME_CW_ENTRY_DEG = −70.31° and 150 ms. A different entry angle invalidates the Auto handoff and TeleOp homes again.
 
 ## Check the intermediate pinion before powered tests
 

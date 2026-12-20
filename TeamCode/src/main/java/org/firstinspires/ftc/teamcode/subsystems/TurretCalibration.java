@@ -13,9 +13,9 @@ public final class TurretCalibration {
     public static volatile int COUNTS_PER_REV = 4000;
     public static volatile int PINION_TEETH = 35, RING_TEETH = 57;
     public static volatile int ENCODER_SIGN = 1, SERVO_SIGN = 1;
-    // Provisional previous CW entry (-72.32 degrees) rescaled from 36T to 35T.
-    // Recheck the first Right CW entry against a physical forward mark.
-    public static volatile double HOME_CW_ENTRY_DEG = -70.31;
+    // 35T pinion, full-speed CW entry measured against physical forward.
+    public static volatile double HOME_CW_ENTRY_DEG = -78.95;
+    public static volatile double LEGACY_HOME_CW_ENTRY_DEG = -70.31;
     public static volatile double HOME_POWER = 1.0;
     public static volatile double HOME_SLOW_POWER = .20;
     public static volatile boolean INVERT_HOME_SWITCH = false;

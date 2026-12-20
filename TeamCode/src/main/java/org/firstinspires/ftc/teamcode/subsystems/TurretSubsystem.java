@@ -34,7 +34,23 @@ public final class TurretSubsystem {
     private double angle, scale, dt, velocity, power, integral, watchAngle, previousAngle;
     private double edge, searchStart, error = Double.NaN;
 
+    private final boolean calibratedHome;
+
+    // Keep existing autos on their previous settings until individually validated.
     public TurretSubsystem(HardwareMap map) {
+        this(map, false);
+    }
+
+    public static TurretSubsystem withCalibratedHome(HardwareMap map) {
+        return new TurretSubsystem(map, true);
+    }
+
+    private double configuredEntry() {
+        return calibratedHome ? HOME_CW_ENTRY_DEG : LEGACY_HOME_CW_ENTRY_DEG;
+    }
+
+    private TurretSubsystem(HardwareMap map, boolean calibratedHome) {
+        this.calibratedHome = calibratedHome;
         DcMotor port = map.get(DcMotor.class, ENCODER_MOTOR);
         if (port.getPortNumber() != ENCODER_PORT)
             throw new IllegalArgumentException(ENCODER_MOTOR + " must own encoder port " + ENCODER_PORT);
@@ -55,7 +71,7 @@ public final class TurretSubsystem {
         scale = degreesPerTick();
         driveSign = SERVO_SIGN;
         inverted = INVERT_HOME_SWITCH;
-        edge = HOME_CW_ENTRY_DEG;
+        edge = configuredEntry();
         ticks = counter.getMotorCurrentPosition(ENCODER_PORT);
         angle = velocity = dt = 0;
         lastSample = stillSince = 0;
@@ -142,7 +158,7 @@ public final class TurretSubsystem {
         if (state == State.FAULT) return false;
         if (!Double.isFinite(scale) || scale != degreesPerTick() || driveSign != SERVO_SIGN
                 || (driveSign != 1 && driveSign != -1) || inverted != INVERT_HOME_SWITCH
-                || !Double.isFinite(edge) || edge != HOME_CW_ENTRY_DEG)
+                || !Double.isFinite(edge) || edge != configuredEntry())
             return fail("Check encoder config and signs, then re-zero");
         int current = counter.getMotorCurrentPosition(ENCODER_PORT);
         // Java int subtraction also handles a signed 32-bit counter rollover.
@@ -188,7 +204,7 @@ public final class TurretSubsystem {
             } else if (angle-lowestAngle >= .5) {
                 brakingHome = false;
                 watchAngle = lowestAngle;
-            } else if (now-started >= 150_000_000L) {
+            } else if (now-started >= (calibratedHome ? 300_000_000L : 150_000_000L)) {
                 brakingHome = false;
                 if (coastDegrees > 5) {
                     recover("Home reversal timeout",now);

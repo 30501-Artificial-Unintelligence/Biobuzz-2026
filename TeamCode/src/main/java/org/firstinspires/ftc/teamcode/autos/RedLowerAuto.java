@@ -122,7 +122,7 @@ public class RedLowerAuto extends OpMode {
     @Override
     public void start() {
         // These paths aim with the chassis. Hold the turret straight ahead.
-        turret = new TurretSubsystem(hardwareMap);
+        turret = TurretSubsystem.withCalibratedHome(hardwareMap);
 
         stopper.off();
 
