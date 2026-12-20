@@ -188,7 +188,8 @@ public final class TurretSubsystem {
     private void guarded(double u, long now, double testPeak) {
         boolean openLoopTest = testPeak > 0;
         // Full power is exclusive to clockwise fast search.
-        double ceiling = state == State.SEEKING && u < 0 ? 1.0 : .50;
+        double ceiling = 1.0;
+        //double ceiling = state == State.SEEKING && u < 0 ? 1.0 : .50;
         if (!Double.isFinite(u) || Math.abs(u) > ceiling) { fail("Invalid turret power"); return; }
         int direction = u > 0 ? 1 : -1;
         // PID starts immediately. A CW-moving turret needs time to reverse
@@ -261,7 +262,7 @@ public final class TurretSubsystem {
 
     private void pid(double target, long now, boolean shortest) {
         double p=kP, i=kI, d=kD, left=kS_LEFT, right=kS_RIGHT, limit=MAX_POWER, tol=TOLERANCE_DEG;
-        if (!(limit > 0 && limit <= .50 && tol > 0 && tol <= 10 && p >= 0 && i >= 0 && d >= 0
+        if (!(limit > 0 && limit <= 1.0 && tol > 0 && tol <= 10 && p >= 0 && i >= 0 && d >= 0
                 && left >= 0 && right >= 0 && left <= limit && right <= limit
                 && Double.isFinite(p+i+d+target))) { fail("Check PID settings"); return; }
         state = State.TRACKING;

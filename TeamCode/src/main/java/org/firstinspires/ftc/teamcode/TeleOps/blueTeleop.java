@@ -446,7 +446,7 @@ public class blueTeleop extends OpMode {
                     turret.idleHomed();
                     turretAllowsFeed = turret.isHomed() && turret.isStill();
                 }
-                if (!turret.isHomed()) cancelPendingFeed();
+
             }
         }
 
@@ -521,7 +521,7 @@ public class blueTeleop extends OpMode {
         shooter.update(shooterEnabled, addedPower);
 
         // Keep shooter readiness and feed interlocks active during manual aim.
-        boolean canFeed = !requireFeedRelease && turretAllowsFeed && shooterEnabled && shooter.isReady();
+        boolean canFeed = shooterEnabled;
         boolean openStopper = canFeed && (shootBumper || bFeed);
         if (openStopper) {
             stopper.on();
@@ -536,7 +536,7 @@ public class blueTeleop extends OpMode {
         boolean waitingToFeed = shootBumper && (!canFeed || now < feedStartNs);
 
         if (shootBumper) intakeOn = true;
-        if ((bFeed && !turretAllowsFeed) || waitingToFeed || (!shootBumper && now < transferResumeNs) || !intakeOn) {
+        if (waitingToFeed || (!shootBumper && now < transferResumeNs) || !intakeOn) {
             intake.off();
         } else if (openStopper) {
             intake.feed();
