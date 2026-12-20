@@ -22,6 +22,8 @@ public final class TurretSubsystem {
     private State state = State.DISABLED;
     private String fault = "";
     private boolean disabled, homed, inverted, checkRelease;
+    private boolean brakingHome;
+    private double captureAngle, lowestAngle, coastDegrees;
     private int ticks, driveSign, watchDirection;
     private long lastSample, stillSince, settledSince, watchStart, started;
     private double angle, scale, dt, velocity, power, integral, watchAngle, previousAngle;
@@ -52,7 +54,8 @@ public final class TurretSubsystem {
         ticks = counter.getMotorCurrentPosition(ENCODER_PORT);
         angle = velocity = dt = 0;
         lastSample = stillSince = 0;
-        homed = checkRelease = false;
+        homed = checkRelease = brakingHome = false;
+        coastDegrees = 0;
         fault = "";
         state = State.DISABLED;
     }
@@ -88,6 +91,7 @@ public final class TurretSubsystem {
         disablePwm();
         error = Double.NaN;
         integral = 0;
+        brakingHome = false;
         settledSince = watchStart = 0;
         if (state != State.FAULT) state = State.DISABLED;
     }
@@ -145,6 +149,27 @@ public final class TurretSubsystem {
         double ceiling = state == State.SEEKING && u < 0 ? 1.0 : .50;
         if (!Double.isFinite(u) || Math.abs(u) > ceiling) { fail("Invalid turret power"); return; }
         int direction = u > 0 ? 1 : -1;
+        // PID starts immediately. A CW-moving turret needs time to reverse
+        // under CCW braking torque. Only allow this on the first home handoff.
+        if (brakingHome) {
+            lowestAngle = Math.min(lowestAngle, angle);
+            coastDegrees = captureAngle - lowestAngle;
+            if (u <= 0) {
+                brakingHome = false;
+            } else if (coastDegrees > 30) {
+                fail("Home braking exceeded 30 deg");
+                return;
+            } else if (angle-lowestAngle >= .5) {
+                brakingHome = false;
+                watchAngle = lowestAngle;
+            } else if (now-started >= 150_000_000L) {
+                brakingHome = false;
+                if (coastDegrees > 5) {
+                    fail("Home reversal timeout");
+                    return;
+                }
+            }
+        }
         // Below breakaway, zero speed is a valid measurement. Start a fresh
         // progress interval on reaching the test ceiling, excluding the ramp.
         boolean reachedPeak = openLoopTest && Math.abs(u) >= testPeak && Math.abs(power) < testPeak;
@@ -153,7 +178,7 @@ public final class TurretSubsystem {
             watchStart = now;
             watchAngle = angle;
             watchDirection = direction;
-        } else if ((angle-watchAngle)*direction < -5) {
+        } else if (!brakingHome && (angle-watchAngle)*direction < -5) {
             fail("Wrong direction. Check signs");
             return;
         } else if (reachedPeak) {
@@ -247,6 +272,8 @@ public final class TurretSubsystem {
                 double entry = (previousAngle + angle) * .5;
                 angle += edge - entry;
                 checkRelease = true;
+                captureAngle = lowestAngle = angle;
+                brakingHome = power * driveSign < 0 && velocity < 0;
                 watchStart = settledSince = stillSince = 0;
                 integral = 0;
                 error = Double.NaN;
@@ -316,6 +343,7 @@ public final class TurretSubsystem {
     public boolean isAligned() {
         return state == State.TRACKING && settledSince != 0 && lastSample-settledSince >= 80_000_000L;
     }
+    public double getHomeCoastDegrees() { return coastDegrees; }
     public int getTicks() { return ticks; }
     public double getAngleDegrees() { return angle; }
     public double getVelocity() { return velocity; }
