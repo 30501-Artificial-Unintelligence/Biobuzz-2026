@@ -16,6 +16,37 @@ public class IntakeSubsystem_Motor {
     // DECODE Brushland pin 0, active high in the configured 0–25 mm window.
     public static final String BALL_SENSOR_NAME = "slot1Present";
     public static volatile boolean BALL_STOP_ENABLED = true;
+    public static volatile double BALL_STOP_DELAY_SEC = 2.0;
+
+    // Shared by collection and the motor-free sensor test. Each owns its own timer.
+    public static final class BallStopTimer {
+        private boolean timing;
+        private long since;
+        private double seconds;
+
+        public void reset() {
+            timing = false;
+            seconds = 0;
+        }
+
+        public boolean update(boolean present) {
+            if (!present || !BALL_STOP_ENABLED) {
+                reset();
+                return false;
+            }
+            long now = System.nanoTime();
+            if (!timing) {
+                since = now;
+                timing = true;
+            }
+            seconds = (now - since) / 1e9;
+            double delay = BALL_STOP_DELAY_SEC;
+            return seconds >= (Double.isFinite(delay) ? Math.max(0, delay) : 2.0);
+        }
+
+        public double seconds() { return seconds; }
+    }
+
     public static double COLLECT_INTAKE_RPM = 6000.0;
     public static volatile double COLLECT_FEED_POWER = 0.30;
     public static double SHOOT_INTAKE_RPM = 4000.0;
@@ -24,7 +55,8 @@ public class IntakeSubsystem_Motor {
     private final DcMotorEx intakeMotor;
     private final DcMotorEx feedMotor;
     private final DigitalChannel ballSensor;
-    private boolean collecting, ballPresent;
+    private final BallStopTimer ballTimer = new BallStopTimer();
+    private boolean collecting, ballPresent, paused;
     private double feedPower;
     private double intakeTargetRpm;
     private double feedTargetRpm;
@@ -60,6 +92,8 @@ public class IntakeSubsystem_Motor {
         feedMotor.setMode(enabled ? DcMotor.RunMode.RUN_WITHOUT_ENCODER
                                   : DcMotor.RunMode.RUN_USING_ENCODER);
         collecting = enabled;
+        ballTimer.reset();
+        paused = false;
     }
 
     public void setRpms(double intakeRpm, double feedRpm) {
@@ -80,8 +114,9 @@ public class IntakeSubsystem_Motor {
     public void updateCollection() {
         if (!collecting) return;
         ballPresent = ballSensor != null && ballSensor.getState();
-        double rpm = BALL_STOP_ENABLED && ballPresent ? 0 : COLLECT_INTAKE_RPM;
-        double power = COLLECT_FEED_POWER;
+        paused = ballTimer.update(ballPresent);
+        double rpm = paused ? 0 : COLLECT_INTAKE_RPM;
+        double power = paused ? 0 : COLLECT_FEED_POWER;
         power = Double.isFinite(power) ? Math.max(0, Math.min(1, power)) : 0;
         if (rpm != intakeTargetRpm) setIntakeRpm(rpm);
         if (power != feedPower) feedMotor.setPower(power);
@@ -94,7 +129,8 @@ public class IntakeSubsystem_Motor {
         if (ballSensor == null) return "slot1Present missing - auto stop unavailable";
         boolean present = collecting ? ballPresent : ballSensor.getState();
         return (present ? "PRESENT" : "CLEAR") + (!BALL_STOP_ENABLED ? " (bypassed)"
-                : collecting && present ? " (intake paused)" : "");
+                : paused ? " (intake and transfer paused)"
+                : collecting && present ? " (timing)" : "");
     }
 
     public boolean isCollecting() { return collecting; }
