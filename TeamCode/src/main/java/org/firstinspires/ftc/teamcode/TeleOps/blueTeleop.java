@@ -213,7 +213,7 @@ public class blueTeleop extends OpMode {
 
         visionAim.setAlliance(isBlue);
         telemetry.addData("Disable turret", DISABLE_TURRET);
-        telemetry.addLine("When enabled, Start homes CW unless Auto handed off. Keep rotation clear.");
+        telemetry.addLine("When enabled, Start homes CW unless a saved home is valid. Keep rotation clear.");
 
         telemetry.addLine("D-pad right toggles turret aim (starts OFF). Left rehomes. SOTM OFF.");
         telemetry.addLine(autoLabel);
@@ -284,7 +284,7 @@ public class blueTeleop extends OpMode {
         previousHome = gamepad1.dpad_left;
         aimEnabled = false;
         turretDisabled = DISABLE_TURRET;
-        if (tracking != null && !turretDisabled && turret.resumeAutoHome()) homeSource = "Auto";
+        if (tracking != null && !turretDisabled && turret.resumeAutoHome()) homeSource = "Saved home";
         intake.startIntake();
         shooterEnabled = true;
 

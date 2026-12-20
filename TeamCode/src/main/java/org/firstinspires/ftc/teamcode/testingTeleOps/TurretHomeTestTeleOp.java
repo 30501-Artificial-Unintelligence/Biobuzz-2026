@@ -15,6 +15,7 @@ public class TurretHomeTestTeleOp extends OpMode {
     private final Tracker tracker = new Tracker();
     private boolean forwardSet, previousA, previousX, blocked;
     private int forwardTicks;
+    private boolean previousY, savedForMatch;
     @Override
     public void init() {
         turret = TurretSubsystem.withCalibratedHome(hardwareMap);
@@ -35,6 +36,17 @@ public class TurretHomeTestTeleOp extends OpMode {
     public void loop() {
         if (!turret.hasHomeSwitch()) {
             missingSwitch();
+            return;
+        }
+        boolean save = gamepad1.y && !previousY;
+        previousY = gamepad1.y;
+        if (savedForMatch && (gamepad1.a || gamepad1.b)) {
+            TurretSubsystem.clearSavedHome();
+            savedForMatch = false;
+        }
+        if (savedForMatch) {
+            telemetry.addLine("Saved. Stop and start Red Lower or TeleOp within 2 min of Y.");
+            telemetry.addLine("PWM off. B cancels. A resets.");
             return;
         }
         boolean reset = gamepad1.a && !previousA;
@@ -67,6 +79,18 @@ public class TurretHomeTestTeleOp extends OpMode {
             telemetry.addData("Angle / error deg", "%.2f / %.2f", turret.getAngleDegrees(), turret.getErrorDegrees());
             telemetry.addData("CW coast after reed (deg)", "%.2f", turret.getHomeCoastDegrees());
             telemetry.addData("Target settled", turret.isAligned());
+            if (target == 0 && turret.isHomed() && turret.isAligned() && !turret.homeActive()
+                    && Math.abs(wrap(turret.getAngleDegrees())) <= 3 && Math.abs(wrap(fromA)) <= 3) {
+                telemetry.addLine("Hold X and tap Y to save forward for the match.");
+                if (save) {
+                    turret.stopAuto();
+                    savedForMatch = true;
+                    previousX = forwardSet = false;
+                    blocked = true;
+                }
+            } else if (turret.isAligned()) {
+                telemetry.addLine("Save requires 0 target, within 3 deg of A and switch clear.");
+            }
             return;
         }
         if (previousX) {

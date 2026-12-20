@@ -1,6 +1,6 @@
 # Incremental turret commissioning
 
-Use **Turret Characterization Test** before running an Auto. Auto will seek the reed and hold forward. TeleOp enables the turret by default. Set DISABLE_TURRET true for manual aiming with PWM off. When enabled it homes unless a recent, settled Auto reference still agrees with the count. D-pad left rehomes and retains active aim. D-pad right toggles stationary aim, including during search. Aim starts off and SOTM is off.
+Use **Turret Characterization Test** before running an Auto. Auto will seek the reed and hold forward. TeleOp enables the turret by default. Set DISABLE_TURRET true for manual aiming with PWM off. When enabled it homes unless a recent, settled Auto or pre-match reference still agrees with the count. D-pad left rehomes and retains active aim. D-pad right toggles stationary aim, including during search. Aim starts off and SOTM is off.
 
 ## Hardware
 
@@ -27,6 +27,8 @@ Clear the full rotation path. D-pad left/right changes modes while X is released
 5. Verify clockwise homing as described below before match use.
 
 ## Clockwise homing
+
+For optional pre-match homing, set HOME_TEST_TARGET_DEG to 0 in Turret Home Test. Face forward, tap A and hold X until settled. While still holding X, tap Y when prompted. This stops the servos and saves a one-use reference if within 3° of forward and the reed is clear. Release X and stop the test. A or B before stopping discards the save. Start Red Lower or TeleOp within two minutes of pressing Y, without restarting the app or initializing another turret mode. A changed calibration, active switch or encoder movement over 3° causes a fresh search. Keep the turret clear at Start.
 
 With PWM off, face forward and tap A in Turret Home Test. Turn clockwise by hand through the reed. Set HOME_CW_ENTRY_DEG to the first Right CW entry angle and repeat to confirm. Re-zero after edits. Check for multiple windows. Leave the switch inactive before starting if possible. Starting inside a window uses the entry angle immediately and can bias the reference by the window width.
 

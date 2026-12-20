@@ -123,6 +123,7 @@ public class RedLowerAuto extends OpMode {
     public void start() {
         // These paths aim with the chassis. Hold the turret straight ahead.
         turret = TurretSubsystem.withCalibratedHome(hardwareMap);
+        telemetry.addData("Turret reference", turret.resumeAutoHome() ? "Restored" : "Seeking reed");
 
         stopper.off();
 

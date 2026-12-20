@@ -373,21 +373,25 @@ public final class TurretSubsystem {
         else state = State.RETURNING;
     }
 
-    // Only transfer a settled Auto zero to the very next subsystem in this process.
+    // Only transfer a settled Auto or pre-match zero to the very next subsystem in this process.
     private static final AtomicReference<Home> saved = new AtomicReference<>();
     private final Home prior = saved.getAndSet(null);
     private static final class Home {
         final int count;
         final double angle, scale, edge;
+        final boolean inverted;
         final long time;
         Home(TurretSubsystem t) {
             count = t.ticks;
             angle = t.angle;
             scale = t.scale;
             edge = t.edge;
+            inverted = t.inverted;
             time = System.nanoTime();
         }
     }
+
+    public static void clearSavedHome() { saved.set(null); }
 
     public void stopAuto() {
         saved.set(homed && isAligned() && Math.abs(Math.IEEEremainder(angle,360)) <= 3
@@ -397,7 +401,7 @@ public final class TurretSubsystem {
 
     public boolean resumeAutoHome() {
         if (prior == null || System.nanoTime()-prior.time > 120_000_000_000L
-                || prior.scale != scale || prior.edge != edge || !hasHomeSwitch() || homeActive()) return false;
+                || prior.scale != scale || prior.edge != edge || prior.inverted != inverted || !hasHomeSwitch() || homeActive()) return false;
         ticks = counter.getMotorCurrentPosition(ENCODER_PORT);
         double delta = (ticks-prior.count)*scale;
         if (Math.abs(delta) > 3) return false;
