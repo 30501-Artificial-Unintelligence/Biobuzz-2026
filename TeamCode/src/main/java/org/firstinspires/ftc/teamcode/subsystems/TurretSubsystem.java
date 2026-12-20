@@ -14,18 +14,18 @@ import static org.firstinspires.ftc.teamcode.subsystems.TurretCalibration.*;
 
 /** Incremental feedback on the intermediate shaft. Positive turret motion is CCW. */
 public final class TurretSubsystem {
-    public enum State { DISABLED, CLEARING, SEEKING, RETURNING, TRACKING, TEST, FAULT }
+    public enum State { DISABLED, SEEKING, SEEKING_SLOW, RETURNING, TRACKING, TEST, FAULT }
     private final CRServo first, second;
     private final DcMotorController counter;
     private final TouchSensor touch;
     private final DigitalChannel digital;
     private State state = State.DISABLED;
     private String fault = "";
-    private boolean disabled, homed, active, inverted;
+    private boolean disabled, homed, inverted, checkRelease;
     private int ticks, driveSign, watchDirection;
-    private long lastSample, stillSince, settledSince, watchStart, started, changed;
+    private long lastSample, stillSince, settledSince, watchStart, started;
     private double angle, scale, dt, velocity, power, integral, watchAngle, previousAngle;
-    private double edge, entry, searchStart, error = Double.NaN;
+    private double edge, searchStart, error = Double.NaN;
 
     public TurretSubsystem(HardwareMap map) {
         DcMotor port = map.get(DcMotor.class, ENCODER_MOTOR);
@@ -48,11 +48,11 @@ public final class TurretSubsystem {
         scale = degreesPerTick();
         driveSign = SERVO_SIGN;
         inverted = INVERT_HOME_SWITCH;
-        edge = HOME_CCW_ENTRY_DEG;
+        edge = HOME_CW_ENTRY_DEG;
         ticks = counter.getMotorCurrentPosition(ENCODER_PORT);
         angle = velocity = dt = 0;
         lastSample = stillSince = 0;
-        homed = false;
+        homed = checkRelease = false;
         fault = "";
         state = State.DISABLED;
     }
@@ -94,7 +94,7 @@ public final class TurretSubsystem {
 
     public void stop() {
         neutral();
-        homed = false;
+        homed = checkRelease = false;
     }
 
     /** Software origin only. Never reset, configure or power the shooter motor. */
@@ -116,7 +116,7 @@ public final class TurretSubsystem {
         if (state == State.FAULT) return false;
         if (!Double.isFinite(scale) || scale != degreesPerTick() || driveSign != SERVO_SIGN
                 || (driveSign != 1 && driveSign != -1) || inverted != INVERT_HOME_SWITCH
-                || !Double.isFinite(edge) || edge != HOME_CCW_ENTRY_DEG)
+                || !Double.isFinite(edge) || edge != HOME_CW_ENTRY_DEG)
             return fail("Check encoder config and signs, then re-zero");
         int current = counter.getMotorCurrentPosition(ENCODER_PORT);
         // Java int subtraction also handles a signed 32-bit counter rollover.
@@ -141,7 +141,9 @@ public final class TurretSubsystem {
 
     private void guarded(double u, long now, double testPeak) {
         boolean openLoopTest = testPeak > 0;
-        if (!Double.isFinite(u) || Math.abs(u) > .25) { fail("Invalid turret power"); return; }
+        // Full power is exclusive to clockwise fast search.
+        double ceiling = state == State.SEEKING && u < 0 ? 1.0 : .50;
+        if (!Double.isFinite(u) || Math.abs(u) > ceiling) { fail("Invalid turret power"); return; }
         int direction = u > 0 ? 1 : -1;
         // Below breakaway, zero speed is a valid measurement. Start a fresh
         // progress interval on reaching the test ceiling, excluding the ramp.
@@ -190,7 +192,7 @@ public final class TurretSubsystem {
 
     private void pid(double target, long now, boolean shortest) {
         double p=kP, i=kI, d=kD, left=kS_LEFT, right=kS_RIGHT, limit=MAX_POWER, tol=TOLERANCE_DEG;
-        if (!(limit > 0 && limit <= .25 && tol > 0 && tol <= 10 && p >= 0 && i >= 0 && d >= 0
+        if (!(limit > 0 && limit <= .50 && tol > 0 && tol <= 10 && p >= 0 && i >= 0 && d >= 0
                 && left >= 0 && right >= 0 && left <= limit && right <= limit
                 && Double.isFinite(p+i+d+target))) { fail("Check PID settings"); return; }
         state = State.TRACKING;
@@ -222,52 +224,58 @@ public final class TurretSubsystem {
     private void update(boolean aim, double target) {
         long now = System.nanoTime();
         if (!sample(now)) return;
+        if (checkRelease) {
+            if (!homeActive()) checkRelease = false;
+            else if (Math.abs(angle-edge) > 20) { fail("Home switch stuck active"); return; }
+        }
         if (homed) {
             if (aim) pid(target,now,true);
             else neutral();
             return;
         }
         if (!hasHomeSwitch()) { fail("Missing turretHome"); return; }
-        boolean contact = homeActive();
         if (state == State.DISABLED) {
-            started = changed = now;
+            started = now;
             searchStart = previousAngle = angle;
-            active = contact;
-            state = contact ? State.CLEARING : State.SEEKING;
+            state = State.SEEKING;
         }
-        if (state == State.RETURNING) {
-            if (now-started > 6_000_000_000L) { fail("Home return timeout"); return; }
-            pid(0,now,true);
-            if (state == State.FAULT) return;
-            if (isAligned()) homed = true;
-            else state = State.RETURNING;
-            return;
-        }
-        double speed = HOME_POWER;
-        if (!(speed > 0 && speed <= .15)) { fail("Check HOME_POWER"); return; }
-        if (now-started > 20_000_000_000L || Math.abs(angle-searchStart) > 380) {
-            fail("Home switch not found");
-            return;
-        }
-        if (active != contact) {
-            changed = now;
-            active = contact;
-            entry = (previousAngle+angle)*.5;
-        }
-        previousAngle = angle;
-        if (state == State.CLEARING) {
-            if (Math.abs(angle-searchStart) > 30) { fail("Home switch stuck"); return; }
-            if (!contact && now-changed >= 15_000_000L) state = State.SEEKING;
-        } else if (contact) {
-            guarded(0,now,0);
-            if (now-changed >= 8_000_000L) {
-                angle += edge-entry;
-                state = State.RETURNING;
+        if (state != State.RETURNING) {
+            double travel = searchStart - angle;
+            if (homeActive()) {
+                // First active sample wins, even on startup. Keep travel since the
+                // bracketed edge. The reed is offset from physical forward.
+                double entry = (previousAngle + angle) * .5;
+                angle += edge - entry;
+                checkRelease = true;
+                watchStart = settledSince = stillSince = 0;
+                integral = 0;
+                error = Double.NaN;
                 started = now;
+                state = State.RETURNING;
+            } else {
+                if (now-started > 10_000_000_000L || Math.abs(travel) > 380) {
+                    fail("Home switch not found");
+                    return;
+                }
+                if (travel >= 270) state = State.SEEKING_SLOW;
+                double fast = HOME_POWER, slow = HOME_SLOW_POWER;
+                if (!(fast > 0 && fast <= 1 && slow > 0 && slow <= .25)) {
+                    fail("Check home powers");
+                    return;
+                }
+                previousAngle = angle;
+                guarded(state == State.SEEKING ? -fast : -Math.min(fast,slow),now,0);
+                return;
             }
-            return;
         }
-        guarded(speed,now,0);
+
+        // Use the current request in the very same loop as the reed capture.
+        // A moving goal may never settle, so gate feed separately on isAligned().
+        if (!aim && now-started > 6_000_000_000L) { fail("Home return timeout"); return; }
+        pid(aim ? target : 0,now,true);
+        if (state == State.FAULT) return;
+        if (aim || isAligned()) homed = true;
+        else state = State.RETURNING;
     }
 
     // Only transfer a settled Auto zero to the very next subsystem in this process.

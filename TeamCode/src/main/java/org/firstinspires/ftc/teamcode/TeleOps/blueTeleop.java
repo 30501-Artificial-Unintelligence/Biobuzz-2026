@@ -430,18 +430,18 @@ public class blueTeleop extends OpMode {
                 turretAllowsFeed = true; // explicit Panels manual override
             } else {
                 if (rehome) {
-                    aimEnabled = false;
                     homeSource = "Reed";
                     turret.requestHome();
                     cancelPendingFeed();
-                } else if (toggle && turret.isHomed()) {
+                }
+                if (toggle) {
                     aimEnabled = !aimEnabled;
                     cancelPendingFeed();
                 }
                 if (aimEnabled) {
                     tracking.update(robotPose.x(), robotPose.y(), robotPose.heading());
                     turretAllowsFeed = tracking.isAligned();
-                    if (!turret.isHomed()) aimEnabled = false;
+                    if (!turret.getFault().isEmpty()) aimEnabled = false;
                 } else {
                     turret.idleHomed();
                     turretAllowsFeed = turret.isHomed() && turret.isStill();

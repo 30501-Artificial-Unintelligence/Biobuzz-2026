@@ -10,6 +10,7 @@ import org.firstinspires.ftc.teamcode.subsystems.TurretSubsystem;
 @Configurable
 @TeleOp(name = "Turret Home Test", group = "Test")
 public class TurretHomeTestTeleOp extends OpMode {
+    public static volatile double HOME_TEST_TARGET_DEG = 0;
     private TurretSubsystem turret;
     private final Tracker tracker = new Tracker();
     private boolean forwardSet, previousA, previousX, blocked;
@@ -53,12 +54,17 @@ public class TurretHomeTestTeleOp extends OpMode {
             if (!previousX) turret.requestHome();
             previousX = true;
             tracker.clear();
-            turret.trackHomed(0);
+            double target = HOME_TEST_TARGET_DEG;
+            turret.trackHomed(Math.toRadians(target));
+            double fromA = (turret.getTicks()-forwardTicks)*TurretCalibration.degreesPerTick();
+            telemetry.addData("Target / angle from A", "%.2f / %.2f",target,wrap(fromA));
+            if (turret.isHomed()) telemetry.addData("Reference error vs A (deg)", "%.2f",
+                    wrap(turret.getAngleDegrees()-fromA));
             telemetry.addLine("Release X to stop. Keep turret clear.");
             telemetry.addData("Auto home", "%s %s", turret.getState(), turret.getFault());
             telemetry.addData("Home active / power", "%b / %.3f", turret.homeActive(), turret.getPower());
             telemetry.addData("Angle / error deg", "%.2f / %.2f", turret.getAngleDegrees(), turret.getErrorDegrees());
-            telemetry.addData("Forward settled", turret.isAligned());
+            telemetry.addData("Target settled", turret.isAligned());
             return;
         }
         if (previousX) {
@@ -85,8 +91,10 @@ public class TurretHomeTestTeleOp extends OpMode {
             return;
         }
         tracker.sample(active, angle, turret.getTicks(), System.nanoTime());
-        telemetry.addLine("PWM off. A sets forward. Turn slowly in ONE direction. X runs auto home.");
+        telemetry.addLine("PWM off. A sets forward. Turn slowly in ONE direction. X starts CW search at HOME_POWER.");
         telemetry.addLine(tracker.status);
+        telemetry.addData("CW power / entry", "%.2f / %.2f", TurretCalibration.HOME_POWER,
+                TurretCalibration.HOME_CW_ENTRY_DEG);
         telemetry.addData("Pinion configured", "%dT", TurretCalibration.PINION_TEETH);
         telemetry.addData("Extra reed passes ignored", tracker.ignored);
         if (Double.isFinite(tracker.turnTicks)) {

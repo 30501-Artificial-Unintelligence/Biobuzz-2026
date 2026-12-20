@@ -1,13 +1,13 @@
 # Incremental turret commissioning
 
-Use **Turret Characterization Test** before running an Auto. Auto will seek the reed and hold forward. TeleOp starts with DISABLE_TURRET true for bench work, which leaves PWM off and allows manual aiming. When enabled it homes unless a recent, settled Auto reference still agrees with the count. D-pad left rehomes. D-pad right toggles stationary aim after homing. Aim starts off and SOTM is off.
+Use **Turret Characterization Test** before running an Auto. Auto will seek the reed and hold forward. TeleOp starts with DISABLE_TURRET true for bench work, which leaves PWM off and allows manual aiming. When enabled it homes unless a recent, settled Auto reference still agrees with the count. D-pad left rehomes and retains active aim. D-pad right toggles stationary aim, including during search. Aim starts off and SOTM is off.
 
 ## Hardware
 
 - Two goBILDA Torque servos programmed and configured as continuous rotation, turretServo and turretServo2. Both receive the same command. Verify they cooperate before loading them.
 - Connect the [ELC V2](https://eastloopcomponents.com/products/elc-encoder-v2) quadrature output to Control Hub motor encoder 0. Confirm motor_one is the motor on that hub and port. Edit ENCODER_MOTOR in TurretCalibration.java if necessary. The port number check cannot distinguish two hubs. ShooterSubsystemFF reads motor_two. The turret only reads the raw controller count, and A sets a software offset.
 - With 48T driving 24T, one servo revolution produces two intermediate turns. The ELC measures intermediate turns directly. Turret degrees per count = ENCODER_SIGN × 360 × PINION_TEETH / (4000 × 57). This cannot measure play after the intermediate shaft.
-- turretHome is a digital reed switch (active low digital channel or touch sensor). The old -72.50 degree CCW entry is provisional.
+- turretHome is a digital reed switch (active low digital channel or touch sensor). HOME_CW_ENTRY_DEG defaults to a provisional −70.31° from the previous −72.32° reading scaled by 35/36. Confirm the first clockwise edge physically.
 
 ## Check the intermediate pinion before powered tests
 
@@ -24,7 +24,15 @@ Clear the full rotation path. D-pad left/right changes modes while X is released
    If 0.15 barely moves, check for binding or opposed servos before trying single ±0.16, ±0.18 and at most ±0.20 jogs. Stop on buzzing or binding. Check Last jog for signed travel in both directions. If motion remains weak at 0.20, inspect power, servo programming and the gear train before continuing.
 3. Set SWEEP_MAX to a power that reliably moves both ways (default 0.15, maximum 0.20). FRICTION ramps in steps of SWEEP_MAX/30 every 250 ms with a 1 s peak in each direction (32.5 s total). At peak the turret must move at least 0.5 degrees in 750 ms or the test stops. VELOCITY alternates directions at seven levels (28 s), adding two levels above 0.15 when enabled (36 s). Both run independently of MAX_POWER. Repeat three times. Compare rising and falling thresholds and check variation with position. Start kS_LEFT and kS_RIGHT conservatively below repeatable breakaway and tune separately. The summary uses 0.5 degrees per plateau as a movement heuristic.
 4. Face forward and tap A again. PID runs TARGET_DEG for 4 s. Try +10 and -10. Tune kP, then kD, with kI initially zero. STEPS commands +10, 0, -10, 0 and repeats for 30, 50, 60, 90 and 180 degrees, 3 s per leg. Targets are relative to A. No trim pulses. Compare final errors against a 3 degree median and 4 degree worst case. Validate with a physical pointer too.
-5. In **Turret Home Test**, face forward and tap A. Slowly sweep through the reed both ways by hand. Repeat to confirm the left CCW entry angle, set HOME_CCW_ENTRY_DEG and re-zero. Hold X to test the automatic CCW search and return. Release to stop. Tune HOME_POWER for reliable slow travel. Check physical forward from several starting positions before enabling match use.
+5. Verify clockwise homing as described below before match use.
+
+## Clockwise homing
+
+With PWM off, face forward and tap A in Turret Home Test. Turn clockwise by hand through the reed. Set HOME_CW_ENTRY_DEG to the first Right CW entry angle and repeat to confirm. Re-zero after edits. Check for multiple windows. Leave the switch inactive before starting if possible. Starting inside a window uses the entry angle immediately and can bias the reference by the window width.
+
+Clear the entire rotation path. Hold X to test, release X or press B to stop. HOME_POWER defaults to 1.0 clockwise. For commissioning, use 0.20 first and compare Reference error vs A at low and full speed. The first active sample sets the reference and starts shortest-path PID immediately. The target defaults to forward. Set HOME_TEST_TARGET_DEG to try a different bearing. Confirm physical alignment before Auto. At high speed a short contact may fall between loop samples.
+
+After 270° of clockwise travel without a reed sample, search continues at HOME_SLOW_POWER (0.20). The incremental count alone cannot establish forward. No contact by 380° or 10 seconds triggers a fault. A contact that remains active more than 20° from the captured edge also stops the turret. In match use, enabled tracking goes directly to the latest target on acquisition. Feed requires alignment while aiming.
 
 ## Logs
 
@@ -39,7 +47,7 @@ The summary processes completed incremental CSVs. Power is the signed servo comm
 
 ## Turret Tracking Test
 
-Park the chassis. The OpMode simulates target bearings and moves the real turret. It does not use vision, odometry or the shooter. Verify clearance for continuous turns, including wiring. Use the same TurretCalibration values as your step run. Confirm the pinion is set to 35 and tolerance to 2 degrees. The stock branch caps MAX_POWER at 0.25. Use 0.50 only with the matching local controller changes used for the logged steps.
+Park the chassis. The OpMode simulates target bearings and moves the real turret. It does not use vision, odometry or the shooter. Verify clearance for continuous turns, including wiring. Use the same TurretCalibration values as your step run. Confirm the pinion is set to 35 and tolerance to 2 degrees. PID is capped at 0.50. Only clockwise fast homing can use 1.0.
 
 1. Choose a path with D-pad left/right. Set TurretTrackingTest.SPEED_DPS in Panels before starting (15–120, default 30).
 2. Face forward and tap A with X released before each run. Hold X until Done. Release X or press B to abort. The controller stops if tracking falls over 90 degrees behind.
