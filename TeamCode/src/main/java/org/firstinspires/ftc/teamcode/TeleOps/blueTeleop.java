@@ -69,12 +69,12 @@ public class blueTeleop extends OpMode {
     private boolean aimEnabled, previousToggle, previousHome, requireFeedRelease;
     private String homeSource = "Reed";
 
-    //Shooting Boost
-    private boolean SHOOT_BOOST_ENABLED = false;
+    // Panels tuning. Rate is power per second at full intake command.
+    public static volatile boolean SHOOT_BOOST_ENABLED = true;
+    public static volatile double BOOST_PER_SECOND = 0.5;
+    public static volatile double MAX_SHOOT_BOOST = 0.08;
     private long shootBoostStartNs = 0;
-
-    private static final double BOOST_PER_SECOND = 0.5;
-    private static final double MAX_SHOOT_BOOST = 0.15;
+    private double boostSeconds, boostScale;
     private boolean prevShootBumper = false;
     private long feedStartNs = 0;
     private long transferResumeNs = 0;
@@ -484,7 +484,6 @@ public class blueTeleop extends OpMode {
 
         if (physicalBumper && !prevShootBumper) {
             bumperActiveUntilNs = now + MIN_BUMPER_NS;
-            shootBoostStartNs = 0;
         }
         boolean shootBumper = physicalBumper || now < bumperActiveUntilNs;
         if (!shootBumper && prevEffectiveBumper) {
@@ -494,33 +493,6 @@ public class blueTeleop extends OpMode {
         prevShootBumper = physicalBumper;
         prevEffectiveBumper = shootBumper;
 
-        // Start the shooter boost when feeding actually begins.
-        boolean boostActive = SHOOT_BOOST_ENABLED
-                && shootBumper
-                && turretAllowsFeed && feedStartNs != 0 && now >= feedStartNs
-                && shooterEnabled
-                && shooter.getTargetRpm() > 0.0;
-
-        double addedPower = 0.0;
-
-        if (boostActive) {
-            if (shootBoostStartNs == 0) {
-                shootBoostStartNs = now;
-            }
-
-            double elapsedSeconds = (now - shootBoostStartNs) / 1e9;
-
-            addedPower = Math.min(
-                    MAX_SHOOT_BOOST,
-                    elapsedSeconds * BOOST_PER_SECOND
-            );
-        } else {
-            shootBoostStartNs = 0;
-        }
-
-        shooter.update(shooterEnabled, addedPower);
-
-        // Keep shooter readiness and feed interlocks active during manual aim.
         boolean canFeed = shooterEnabled;
         boolean openStopper = canFeed && (shootBumper || bFeed);
         if (openStopper) {
@@ -536,13 +508,19 @@ public class blueTeleop extends OpMode {
         boolean waitingToFeed = shootBumper && (!canFeed || now < feedStartNs);
 
         if (shootBumper) intakeOn = true;
+        boolean feeding = false;
         if (waitingToFeed || (!shootBumper && now < transferResumeNs) || !intakeOn) {
             intake.off();
         } else if (openStopper) {
             intake.feed();
+            feeding = true;
         } else {
             intake.on();
         }
+
+        double addedPower = updateShootBoost(now, feeding && turretAllowsFeed
+                && shooter.getTargetRpm() > 0.0, intake.getIntakeTargetRpm(), intake.getFeedTargetRpm());
+        shooter.update(shooterEnabled, addedPower);
 
         // Purple means the flywheel is ready but the turret is not aligned.
         if (shooter.isReady() && !turretAllowsFeed) light.setPurple();
@@ -609,7 +587,8 @@ public class blueTeleop extends OpMode {
         telemetry.addData("Feed permitted", canFeed);
 
         telemetry.addData("Boost enabled", SHOOT_BOOST_ENABLED);
-        telemetry.addData("Added power", "%.3f", addedPower);
+        telemetry.addData("Boost seconds / intake scale / requested power", "%.3f / %.2f / %.3f",
+                boostSeconds, boostScale, addedPower);
 
         telemetry.addData("LIVE kP", ShooterSubsystemFF.kP);
         telemetry.addData("LIVE kI", ShooterSubsystemFF.kI);
@@ -632,6 +611,23 @@ public class blueTeleop extends OpMode {
         telemetry.update();
 
 
+    }
+
+    private double updateShootBoost(long now, boolean active, double intakeRpm, double feedRpm) {
+        double rate = BOOST_PER_SECOND;
+        double cap = MAX_SHOOT_BOOST;
+        if (!active || !SHOOT_BOOST_ENABLED || !Double.isFinite(intakeRpm) || intakeRpm <= 0
+                || !Double.isFinite(feedRpm) || feedRpm <= 0 || !Double.isFinite(rate) || rate <= 0
+                || !Double.isFinite(cap) || cap <= 0) {
+            shootBoostStartNs = 0;
+            boostSeconds = boostScale = 0.0;
+            return 0.0;
+        }
+        if (shootBoostStartNs == 0) shootBoostStartNs = now;
+        boostSeconds = (now - shootBoostStartNs) / 1e9;
+        // Rollers use setVelocity. Normalize the upstream setpoint like TransferTest.
+        boostScale = Math.min(1.0, intakeRpm / 6000.0);
+        return Math.min(Math.min(cap, 1.0), boostSeconds * boostScale * rate);
     }
 
     private void cancelPendingFeed() {
