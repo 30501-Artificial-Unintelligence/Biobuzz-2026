@@ -106,16 +106,26 @@ public class IntakeSubsystem_Motor {
     }
 
     public void on() {
+        collectWithLoadedIntake(0.0);
+    }
+
+    // TeleOp calls this each loop. Keep collection active so the sensor timer
+    // stays latched while blocked and normal collection resumes when clear.
+    public void collectWithLoadedIntake(double loadedRpm) {
         setCollecting(true);
-        updateCollection();
+        updateCollection(loadedRpm);
     }
 
     // Autos issue startIntake once, so keep evaluating the sensor between path steps.
     public void updateCollection() {
+        updateCollection(0.0);
+    }
+
+    private void updateCollection(double loadedRpm) {
         if (!collecting) return;
         ballPresent = ballSensor != null && ballSensor.getState();
         paused = ballTimer.update(ballPresent);
-        double rpm = paused ? 0 : COLLECT_INTAKE_RPM;
+        double rpm = paused ? loadedRpm : COLLECT_INTAKE_RPM;
         double power = paused ? 0 : COLLECT_FEED_POWER;
         power = Double.isFinite(power) ? Math.max(0, Math.min(1, power)) : 0;
         if (rpm != intakeTargetRpm) setIntakeRpm(rpm);
@@ -129,10 +139,11 @@ public class IntakeSubsystem_Motor {
         if (ballSensor == null) return "slot1Present missing - auto stop unavailable";
         boolean present = collecting ? ballPresent : ballSensor.getState();
         return (present ? "PRESENT" : "CLEAR") + (!BALL_STOP_ENABLED ? " (bypassed)"
-                : paused ? " (intake and transfer paused)"
+                : paused ? (intakeTargetRpm == 0 ? " (intake and transfer paused)" : " (feed paused)")
                 : collecting && present ? " (timing)" : "");
     }
 
+    public boolean isLoaded() { return collecting && paused; }
     public boolean isCollecting() { return collecting; }
     public double getFeedPower() { return feedPower; }
 

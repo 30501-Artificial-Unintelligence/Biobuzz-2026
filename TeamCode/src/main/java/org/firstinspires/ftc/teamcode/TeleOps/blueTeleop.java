@@ -69,6 +69,12 @@ public class blueTeleop extends OpMode {
     private boolean aimEnabled, previousToggle, previousHome, requireFeedRelease;
     private String homeSource = "Reed";
 
+    // Panels settings in motor shaft RPM. Share one intake target across
+    // loaded, opening and shooting so the intake never restarts mid-burst.
+    public static volatile double TRANSFER_INTAKE_RPM = 2860.0;
+    public static volatile double TRANSFER_FEED_RPM = 2200.0;
+    private static final long STOPPER_OPEN_NS = 300_000_000L;
+
     // Panels tuning. Rate is power per second at full intake command.
     public static volatile boolean SHOOT_BOOST_ENABLED = true;
     public static volatile double BOOST_PER_SECOND = 0.5;
@@ -286,7 +292,7 @@ public class blueTeleop extends OpMode {
         aimEnabled = false;
         turretDisabled = DISABLE_TURRET;
         if (tracking != null && !turretDisabled && turret.resumeAutoHome()) homeSource = "Saved home";
-        intake.startIntake();
+        intake.collectWithLoadedIntake(transferRpm(TRANSFER_INTAKE_RPM));
         shooterEnabled = true;
 
         //power limit
@@ -454,7 +460,10 @@ public class blueTeleop extends OpMode {
          * Intake Subsystem
          */
         boolean a1 = gamepad1.a;
-        if (a1 && !prevA) intakeOn = !intakeOn;
+        if (a1 && !prevA) {
+            intakeOn = !intakeOn;
+            if (!intakeOn) cancelPendingFeed();
+        }
         prevA = a1;
 
         //main code here moved below shooter
@@ -493,29 +502,39 @@ public class blueTeleop extends OpMode {
         prevShootBumper = physicalBumper;
         prevEffectiveBumper = shootBumper;
 
-        boolean canFeed = shooterEnabled;
-        boolean openStopper = canFeed && (shootBumper || bFeed);
-        if (openStopper) {
-            stopper.on();
-        } else {
-            stopper.off();
-        }
-        if (!shootBumper || !canFeed) {
-            feedStartNs = 0;
-        } else if (feedStartNs == 0) {
-            feedStartNs = now + 300_000_000L;
-        }
-        boolean waitingToFeed = shootBumper && (!canFeed || now < feedStartNs);
-
         if (shootBumper) intakeOn = true;
+        boolean canFeed = shooterEnabled && intakeOn;
+        boolean openStopper = canFeed && (shootBumper || bFeed);
+        double transferIntake = transferRpm(TRANSFER_INTAKE_RPM);
+        double transferFeed = transferRpm(TRANSFER_FEED_RPM);
         boolean feeding = false;
-        if (waitingToFeed || (!shootBumper && now < transferResumeNs) || !intakeOn) {
-            intake.off();
-        } else if (openStopper) {
-            intake.feed();
-            feeding = true;
+        String transferState;
+
+        if (openStopper) {
+            if (feedStartNs == 0) {
+                // Stop the collection feed before opening, including on B.
+                intake.setRpms(transferIntake, 0);
+                stopper.on();
+                feedStartNs = System.nanoTime() + STOPPER_OPEN_NS;
+            } else {
+                feeding = now >= feedStartNs;
+                intake.setRpms(transferIntake, feeding ? transferFeed : 0);
+            }
+            transferState = feeding ? "SHOOTING" : "OPENING";
         } else {
-            intake.on();
+            feedStartNs = 0;
+            stopper.off();
+            if (!intakeOn || (shootBumper && !shooterEnabled)) {
+                intake.off();
+                transferState = "IDLE";
+            } else if (now < transferResumeNs) {
+                // Keep the existing post-LB feed pause without stopping the intake.
+                intake.setRpms(transferIntake, 0);
+                transferState = "RECOVERING";
+            } else {
+                intake.collectWithLoadedIntake(transferIntake);
+                transferState = intake.isLoaded() ? "LOADED" : "COLLECTING";
+            }
         }
 
         double addedPower = updateShootBoost(now, feeding && turretAllowsFeed
@@ -551,6 +570,7 @@ public class blueTeleop extends OpMode {
             else if (!turret.getWarning().isEmpty()) telemetry.addData("Turret warning", turret.getWarning());
         }
         telemetry.addData("Turret allows feed", turretAllowsFeed);
+        telemetry.addData("Transfer state", transferState);
         telemetry.addData("Intake actual / target RPM", "%.0f / %.0f",
                 intake.getIntakeRpm(), intake.getIntakeTargetRpm());
         telemetry.addData("Ball sensor", intake.ballStatus());
@@ -611,6 +631,10 @@ public class blueTeleop extends OpMode {
         telemetry.update();
 
 
+    }
+
+    private static double transferRpm(double rpm) {
+        return Double.isFinite(rpm) ? Math.max(0.0, Math.min(MAX_RPM, rpm)) : 0.0;
     }
 
     private double updateShootBoost(long now, boolean active, double intakeRpm, double feedRpm) {
