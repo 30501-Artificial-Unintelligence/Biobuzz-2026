@@ -112,19 +112,26 @@ public class IntakeSubsystem_Motor {
     // TeleOp calls this each loop. Keep collection active so the sensor timer
     // stays latched while blocked and normal collection resumes when clear.
     public void collectWithLoadedIntake(double loadedRpm) {
+        collectWithLoadedIntake(loadedRpm, false);
+    }
+
+    public void collectWithLoadedIntake(double loadedRpm, boolean forceLoaded) {
         setCollecting(true);
-        updateCollection(loadedRpm);
+        updateCollection(loadedRpm, forceLoaded);
     }
 
     // Autos issue startIntake once, so keep evaluating the sensor between path steps.
     public void updateCollection() {
-        updateCollection(0.0);
+        updateCollection(0.0, false);
     }
 
-    private void updateCollection(double loadedRpm) {
+    private void updateCollection(double loadedRpm, boolean forceLoaded) {
         if (!collecting) return;
         ballPresent = ballSensor != null && ballSensor.getState();
-        paused = ballTimer.update(ballPresent);
+        // Continue timing even during a manual hold so handing back to the sensor
+        // cannot restart the rollers for another delay while the slot stays full.
+        boolean sensorLoaded = ballTimer.update(ballPresent);
+        paused = forceLoaded || sensorLoaded;
         double rpm = paused ? loadedRpm : COLLECT_INTAKE_RPM;
         double power = paused ? 0 : COLLECT_FEED_POWER;
         power = Double.isFinite(power) ? Math.max(0, Math.min(1, power)) : 0;

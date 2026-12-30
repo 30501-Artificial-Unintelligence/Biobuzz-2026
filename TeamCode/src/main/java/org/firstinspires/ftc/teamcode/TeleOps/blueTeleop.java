@@ -51,6 +51,7 @@ public class blueTeleop extends OpMode {
      *
      */
     private boolean prevA = false;
+    private boolean manualLoaded, loadTriggerDown;
     private boolean prevX = false;
     private boolean prevUp = false;
     private boolean prevDown = false;
@@ -222,6 +223,7 @@ public class blueTeleop extends OpMode {
         telemetry.addData("Disable turret", DISABLE_TURRET);
         telemetry.addLine("When enabled, Start homes CW unless a saved home is valid. Keep rotation clear.");
 
+        telemetry.addLine("RT toggles manual LOADED while collecting. A stops intake. Shooting clears override.");
         telemetry.addLine("D-pad right toggles turret aim (starts OFF). Left rehomes. SOTM OFF.");
         telemetry.addLine(autoLabel);
         telemetry.addLine(blueLabel);
@@ -292,6 +294,8 @@ public class blueTeleop extends OpMode {
         aimEnabled = false;
         turretDisabled = DISABLE_TURRET;
         if (tracking != null && !turretDisabled && turret.resumeAutoHome()) homeSource = "Saved home";
+        manualLoaded = false;
+        loadTriggerDown = gamepad1.right_trigger > 0.25;
         intake.collectWithLoadedIntake(transferRpm(TRANSFER_INTAKE_RPM));
         shooterEnabled = true;
 
@@ -466,7 +470,10 @@ public class blueTeleop extends OpMode {
         }
         prevA = a1;
 
-        //main code here moved below shooter
+        // Hysteresis prevents a partial press from toggling repeatedly.
+        boolean loadPressed = !loadTriggerDown && gamepad1.right_trigger >= 0.65;
+        if (loadPressed) loadTriggerDown = true;
+        if (gamepad1.right_trigger <= 0.25) loadTriggerDown = false;
 
         /**
          * Shooter Subsystem
@@ -510,6 +517,7 @@ public class blueTeleop extends OpMode {
         boolean feeding = false;
         String transferState;
 
+        if (!intakeOn || openStopper) manualLoaded = false;
         if (openStopper) {
             if (feedStartNs == 0) {
                 // Stop the collection feed before opening, including on B.
@@ -532,8 +540,10 @@ public class blueTeleop extends OpMode {
                 intake.setRpms(transferIntake, 0);
                 transferState = "RECOVERING";
             } else {
-                intake.collectWithLoadedIntake(transferIntake);
-                transferState = intake.isLoaded() ? "LOADED" : "COLLECTING";
+                if (loadPressed) manualLoaded = !manualLoaded;
+                intake.collectWithLoadedIntake(transferIntake, manualLoaded);
+                transferState = manualLoaded ? "LOADED (manual)"
+                        : intake.isLoaded() ? "LOADED" : "COLLECTING";
             }
         }
 
