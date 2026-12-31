@@ -129,6 +129,8 @@ public class DriveTurretTeleOp extends OpMode {
         Target target = tracking.targetForY(pose.y());
         telemetry.addData("Goal", "%s %s (%.0f, %.0f)", blue ? "Blue" : "Red",
                 goal, target.xInches, target.yInches);
+        telemetry.addData("Raw ticks / wrapped deg", "%d / %.2f",
+                turret.getTicks(), Math.IEEEremainder(turret.getAngleDegrees(), 360.0));
         telemetry.addData("Angle / power", "%.2f deg / %.3f", turret.getAngleDegrees(), turret.getPower());
         if (aiming) {
             telemetry.addData("Request / error (deg)", "%.2f / %.2f",
