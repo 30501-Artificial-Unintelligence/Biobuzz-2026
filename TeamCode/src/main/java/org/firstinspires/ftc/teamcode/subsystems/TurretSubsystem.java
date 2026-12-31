@@ -22,8 +22,8 @@ public final class TurretSubsystem {
     private State state = State.DISABLED;
     private String fault = "", warning = "";
     private boolean inHomedUpdate;
-    private State resumeState;
     private int retries;
+    private boolean slowRetry;
     private long retryAt, healthySince;
 
     private boolean disabled, homed, inverted, checkRelease;
@@ -79,6 +79,7 @@ public final class TurretSubsystem {
         coastDegrees = 0;
         fault = warning = "";
         retries = 0;
+        slowRetry = false;
         retryAt = healthySince = 0;
         state = State.DISABLED;
     }
@@ -139,17 +140,15 @@ public final class TurretSubsystem {
         return false;
     }
 
-    // Only closed-loop match operation and Home Test retry. Never restart
-    // characterization, repeat a full-power search, or discard the reed origin.
+    // A frozen counter looks like a jam. Retry at slow search power and
+    // recover the reference at the reed before allowing full output again.
     private boolean recover(String reason, long now) {
-        if (!inHomedUpdate || state == State.RECOVERING || retries >= 2)
-            return fail(reason);
-        resumeState = state == State.SEEKING || state == State.SEEKING_SLOW
-                ? State.SEEKING_SLOW : (homed ? State.TRACKING : State.RETURNING);
+        if (!inHomedUpdate) return fail(reason);
         neutral();
+        homed = checkRelease = false;
         stillSince = healthySince = 0;
-        retryAt = now + 200_000_000L;
-        warning = reason + " (retry " + (++retries) + "/2)";
+        retryAt = now + 1_000_000_000L;
+        warning = reason + " (automatic home retry " + (++retries) + ")";
         state = State.RECOVERING;
         return false;
     }
@@ -164,8 +163,7 @@ public final class TurretSubsystem {
         // Java int subtraction also handles a signed 32-bit counter rollover.
         double delta = (current - ticks) * scale;
         dt = lastSample == 0 ? 0 : (now-lastSample)*1e-9;
-        // Reject a single spike without committing its count. A second bad
-        // sample during recovery means the reference cannot be trusted.
+        // Never integrate a discontinuity into the current home reference.
         if (lastSample != 0 && Math.abs(delta) > 3 + 900*dt)
             return recover("Encoder jump/reset",now);
         boolean late = lastSample != 0 && !disabled && dt > .15;
@@ -175,7 +173,13 @@ public final class TurretSubsystem {
         if (Math.abs(velocity) >= 5) stillSince = 0;
         else if (stillSince == 0) stillSince = now;
         lastSample = now;
-        if (late) return recover("Control loop timeout",now);
+        if (late) {
+            if (!inHomedUpdate || !homed) return recover("Control loop timeout",now);
+            // A valid sample after a delayed loop still gives absolute displacement.
+            integral = 0;
+            dt = 0;
+            watchStart = settledSince = stillSince = 0;
+        }
         return true;
     }
 
@@ -187,10 +191,7 @@ public final class TurretSubsystem {
 
     private void guarded(double u, long now, double testPeak) {
         boolean openLoopTest = testPeak > 0;
-        // Full power is exclusive to clockwise fast search.
-        double ceiling = 1.0;
-        //double ceiling = state == State.SEEKING && u < 0 ? 1.0 : .50;
-        if (!Double.isFinite(u) || Math.abs(u) > ceiling) { fail("Invalid turret power"); return; }
+        if (!Double.isFinite(u) || Math.abs(u) > 1.0) { fail("Invalid turret power"); return; }
         int direction = u > 0 ? 1 : -1;
         // PID starts immediately. A CW-moving turret needs time to reverse
         // under CCW braking torque. Only allow this on the first home handoff.
@@ -200,7 +201,7 @@ public final class TurretSubsystem {
             if (u <= 0) {
                 brakingHome = false;
             } else if (coastDegrees > 30) {
-                fail("Home braking exceeded 30 deg");
+                recover("Home braking exceeded 30 deg", now);
                 return;
             } else if (angle-lowestAngle >= .5) {
                 brakingHome = false;
@@ -213,6 +214,21 @@ public final class TurretSubsystem {
                 }
             }
         }
+        // While tracking, braking and chassis turns can move the encoder
+        // against servo torque. Only a lack of motion indicates a stall.
+        if (state == State.TRACKING && inHomedUpdate) {
+            if (Math.abs(u) < .05) {
+                watchStart = 0;
+            } else if (watchStart == 0 || Math.abs(angle - watchAngle) >= .5) {
+                watchAngle = angle;
+                watchStart = now;
+            } else if (now - watchStart >= 750_000_000L) {
+                recover("No encoder progress", now);
+                return;
+            }
+            drive(u);
+            return;
+        }
         // Below breakaway, zero speed is a valid measurement. Start a fresh
         // progress interval on reaching the test ceiling, excluding the ramp.
         boolean reachedPeak = openLoopTest && Math.abs(u) >= testPeak && Math.abs(power) < testPeak;
@@ -222,9 +238,7 @@ public final class TurretSubsystem {
             watchAngle = angle;
             watchDirection = direction;
         } else if (!brakingHome && (angle-watchAngle)*direction < -5) {
-            if (state == State.TRACKING && retries == 0)
-                recover("Unexpected direction",now);
-            else fail("Wrong direction. Check signs");
+            fail("Wrong direction. Check signs");
             return;
         } else if (reachedPeak) {
             watchStart = now;
@@ -308,17 +322,23 @@ public final class TurretSubsystem {
     }
 
     private void updateHomed(boolean aim, double target, long now) {
-        if (!sample(now)) return;
         if (state == State.RECOVERING) {
-            // Keep sampling while stopped. Do not revive stale PID or feed timers.
-            if (dt > .15) { fail("Persistent loop timeout"); return; }
             if (now < retryAt) return;
-            state = resumeState;
-            previousAngle = angle;
-            stillSince = 0;
-            dt = 0;
-            healthySince = now;
+            if (homeActive()) {
+                warning = "Waiting for home switch release before retry";
+                return;
+            }
+            // Discard the old counter baseline only after leaving closed-loop aim.
+            ticks = counter.getMotorCurrentPosition(ENCODER_PORT);
+            previousAngle = searchStart = angle = velocity = dt = 0;
+            lastSample = stillSince = 0;
+            started = now;
+            state = State.SEEKING_SLOW;
+            slowRetry = true;
+            warning = "Retrying home at slow speed";
         }
+        if (!sample(now)) return;
+        if (homed && retries > 0 && healthySince == 0) healthySince = now;
         if (healthySince != 0 && now-healthySince >= 3_000_000_000L) {
             retries = 0;
             warning = "";
@@ -326,7 +346,7 @@ public final class TurretSubsystem {
         }
         if (checkRelease) {
             if (!homeActive()) checkRelease = false;
-            else if (Math.abs(angle-edge) > 20) { fail("Home switch stuck active"); return; }
+            else if (Math.abs(angle-edge) > 20) { recover("Home switch stuck active", now); return; }
         }
         if (homed) {
             if (aim) pid(target,now,true);
@@ -342,6 +362,11 @@ public final class TurretSubsystem {
         if (state != State.RETURNING) {
             double travel = searchStart - angle;
             if (homeActive()) {
+                if (slowRetry && travel < .5) {
+                    recover("No encoder motion before home edge", now);
+                    return;
+                }
+                slowRetry = false;
                 // First active sample wins, even on startup. Keep travel since the
                 // bracketed edge. The reed is offset from physical forward.
                 double entry = (previousAngle + angle) * .5;
@@ -356,7 +381,7 @@ public final class TurretSubsystem {
                 state = State.RETURNING;
             } else {
                 if (now-started > 10_000_000_000L || Math.abs(travel) > 380) {
-                    fail("Home switch not found");
+                    recover("Home switch not found", now);
                     return;
                 }
                 if (travel >= 270) state = State.SEEKING_SLOW;
@@ -373,7 +398,7 @@ public final class TurretSubsystem {
 
         // Use the current request in the very same loop as the reed capture.
         // A moving goal may never settle, so gate feed separately on isAligned().
-        if (!aim && now-started > 6_000_000_000L) { fail("Home return timeout"); return; }
+        if (!aim && now-started > 6_000_000_000L) { recover("Home return timeout", now); return; }
         pid(aim ? target : 0,now,true);
         if (state == State.FAULT || state == State.RECOVERING) return;
         if (aim || isAligned()) homed = true;
