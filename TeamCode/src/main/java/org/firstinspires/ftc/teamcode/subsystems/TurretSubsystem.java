@@ -276,6 +276,12 @@ public final class TurretSubsystem {
             return;
         }
         settledSince = 0;
+        // Override the normal PID cap for large moves, retaining direction and fault checks.
+        if (Math.abs(error) > 100.0) {
+            integral = 0;
+            guarded(Math.copySign(1.0, error), now, 0);
+            return;
+        }
         if (i == 0 || !Double.isFinite(previous) || previous*error <= 0) integral = 0;
         double base = p*error - d*velocity;
         double candidate = integral + i*error*dt;
